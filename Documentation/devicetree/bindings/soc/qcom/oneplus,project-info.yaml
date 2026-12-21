@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/soc/qcom/oneplus,project-info.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: OPPO/OnePlus SMEM Project Information
+
+maintainers:
+  - Tesget <55989593+Tesget512@users.noreply.github.com>
+
+description:
+  Board project number, PCB version, RF variant, and optional modem feature map
+  exchanged through Qualcomm SMEM (items 135 and 126) between the bootloader,
+  modem storage service, and modem firmware on OPPO/OnePlus/Realme handsets.
+
+properties:
+  compatible:
+    const: oneplus,project-info
+
+  oneplus,modem-feature-map:
+    type: boolean
+    description:
+      Allocate the 12 KiB Qualcomm SMEM item 126 and expose it via sysfs so
+      userspace can populate the modem XML feature record before modem start.
+
+required:
+  - compatible
+
+additionalProperties: false
+
+examples:
+  - |
+    project-info {
+        compatible = "oneplus,project-info";
+    };
+...
