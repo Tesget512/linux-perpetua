@@ -57,6 +57,23 @@
 		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle";
 
 		/*
+		 * Captured live /sys/firmware/fdt from RMX3301 (project 21631):
+		 * - compatible: "qcom,waipio-mtp", "qcom,waipio", "qcom,mtp", "qcom,sm8450"
+		 * - model: "Qualcomm Technologies, Inc. Waipio MTP with PM8010,ferrari"
+		 * - bootargs contains "oplusboot.prjname=21631"
+		 *
+		 * Launched with Android 12 (first_api_level=31), so there is no
+		 * init_boot partition: ABL concatenates vendor_boot's ramdisk,
+		 * boot's ramdisk, and bootconfig into initrd.
+		 */
+		fdt-handoff {
+			stock-compatible = "qcom,waipio-mtp", "qcom,sm8450";
+			stock-model = "Qualcomm Technologies, Inc. Waipio MTP with PM8010,ferrari";
+			stock-bootargs = "oplusboot.prjname=21631";
+			keep-initrd;
+		};
+
+		/*
 		 * Bootloader splash_region in live DT: 0xb8000000, size 43 MiB.
 		 * Native panel is Samsung 1440x3216 DSC command-mode
 		 * (oplus21631_samsung_1440_3216_dsc_cmd_t0), but hardware
