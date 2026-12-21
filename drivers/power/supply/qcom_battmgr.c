@@ -91,9 +91,10 @@ enum qcom_battmgr_variant {
 #define BATT_CHG_CTRL_EN		24
 #define BATT_CHG_CTRL_START_THR		25
 #define BATT_CHG_CTRL_END_THR		26
-/* The OnePlus SM8750 firmware numbers its own properties from slot 24. */
+/* The OnePlus SM8450/SM8750 firmware numbers its own properties from slot 24. */
 #define BATT_OPLUS_CHG_EN		24
 #define BATT_OPLUS_SET_PDO		25
+#define BATT_OPLUS_ADSP_GAUGE_INIT	38
 /*
  * The OnePlus Kaanapali firmware reports from slot 67 whether it keeps a
  * charge limit of BATTMGR_CHG_CTRL_LIMIT_EN; 25 and 26 are empty there.
@@ -4033,6 +4034,13 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		}
 
 		qcom_battmgr_kaanapali_check_limit(battmgr);
+	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+		   battmgr->oplus.series_cells) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+						    BATT_OPLUS_ADSP_GAUGE_INIT, 1);
+		if (ret)
+			dev_err(battmgr->dev, "failed to initialize ADSP fuel gauge: %d\n", ret);
+		battmgr->oplus.gauge_valid = false;
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 						    USB_OTG_AP_ENABLE, 1);
