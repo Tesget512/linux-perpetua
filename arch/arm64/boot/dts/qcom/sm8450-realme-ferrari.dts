@@ -7,6 +7,7 @@
 /dts-v1/;
 
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
@@ -111,6 +112,138 @@
 			debounce-interval = <15>;
 			linux,can-disable;
 			wakeup-source;
+		};
+	};
+
+	/*
+	 * Live DT /soc/oplus_sensor inventory written to SMEM item 130
+	 * before SLPI boot so proximity and ambient light drivers probe.
+	 */
+	oplus-sensor {
+		compatible = "oneplus,sm8450-sensor-devinfo";
+		als-row-coe = <0x6e>;
+
+		gsensor-0 {
+			sensor-name = <0x08>;
+			sensor-direction = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x00>;
+		};
+
+		msensor-0 {
+			sensor-name = <0x01>;
+			sensor-direction = <0x00>;
+			sensor-index = <0x00>;
+			sensor-type = <0x02>;
+			parameter-number = <0x12>;
+			soft-mag-parameter = <0x2610 0x00 0x8b8 0x00 0xbd 0x00
+					      0x3ab 0x00 0x25ae 0x00 0x149 0x01
+					      0x16d 0x00 0x6a 0x01 0x2d05 0x00>;
+		};
+
+		lsensor-0 {
+			sensor-name = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x03>;
+			bus-number = <0x02>;
+			irq-number = <0x0e>;
+			als-type = <0x04>;
+			is-unit-device = <0x01>;
+			is-als-dri = <0x01>;
+			als-factor = <0x6e>;
+			is-als-initialed = <0x00>;
+			als-buffer-length = <0x08>;
+			para-matrix = <0x01>;
+		};
+
+		psensor-0 {
+			sensor-name = <0x02>;
+			sensor-index = <0x00>;
+			sensor-type = <0x04>;
+			bus-number = <0x02>;
+			irq-number = <0x0e>;
+			ps-type = <0x01>;
+			parameter-number = <0x00>;
+			sensor-reg = <0x01 0x31 0xdb 0x00>;
+			low_step = <0x12c>;
+			high_step = <0x190>;
+			low_limit = <0x190>;
+			high_limit = <0x258>;
+			dirty_low_step = <0xc8>;
+			dirty_high_step = <0xfa>;
+			ps_dirty_limit = <0x3fc>;
+			ps_ir_limit = <0x1f4>;
+			ps_adjust_min = <0x00>;
+			ps_adjust_max = <0x258>;
+			sampling_count = <0x05>;
+			step_max = <0x190>;
+			step_min = <0x64>;
+			step_div = <0x5dc>;
+			anti_shake_delta = <0x46>;
+			dynamic_cali_max = <0x400>;
+			raw2offset_radio = <0x5140>;
+			offset_max = <0xfa>;
+			offset_range_min = <0xffffff01>;
+			offset_range_max = <0xff>;
+			force_cali_limit = <0x7d0>;
+			cali_jitter_limit = <0x14>;
+			cal_offset_margin = <0x50>;
+		};
+
+		ssensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x05>;
+		};
+
+		cctsensor-0 {
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x06>;
+			bus-number = <0x01>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+		};
+
+		cctrsensor-0 {
+			decoupled-driver = <0x01>;
+			sensor-name = <0x01>;
+			sensor-index = <0x00>;
+			sensor-type = <0x07>;
+			bus-number = <0x04>;
+			publish-sensors = <0x07>;
+			is-ch-dri = <0x00>;
+			timer-size = <0x19>;
+			fac-cali-sensor = <0x02>;
+			para-matrix = <0x01>;
+		};
+
+		pickup-detect {
+			sensor-type = <0x00>;
+			is-virtual-sensor;
+			is-need-prox = <0x01>;
+			prox-type = <0x00>;
+		};
+
+		lux-aod {
+			sensor-type = <0x01>;
+			is-virtual-sensor;
+			thrd-low = <0x0c>;
+			thrd-high = <0x32>;
+			als-type = <0x00>;
+		};
+
+		fp-display {
+			sensor-type = <0x03>;
+			is-virtual-sensor;
+			prox-type = <0x00>;
+		};
+
+		free-fall {
+			sensor-type = <0x04>;
+			is-virtual-sensor;
 		};
 	};
 
@@ -249,6 +382,16 @@
 		compatible = "qcom,sm8450-sndcard";
 		model = "Realme-GT2-Pro";
 
+		audio-routing = "AMIC1", "MIC BIAS1",
+				"AMIC2", "MIC BIAS2",
+				"AMIC3", "MIC BIAS4",
+				"AMIC4", "MIC BIAS4",
+				"AMIC5", "MIC BIAS3",
+				"TX SWR_INPUT0", "ADC1_OUTPUT",
+				"TX SWR_INPUT1", "ADC2_OUTPUT",
+				"TX SWR_INPUT0", "ADC3_OUTPUT",
+				"TX SWR_INPUT1", "ADC4_OUTPUT";
+
 		pinctrl-0 = <&tert_mi2s_active>;
 		pinctrl-names = "default";
 
@@ -267,6 +410,22 @@
 				sound-dai = <&q6apm>;
 			};
 		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+
+			cpu {
+				sound-dai = <&q6apmbedai TX_CODEC_DMA_TX_3>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
 	};
 
 	vph_pwr: vph-pwr-regulator {
@@ -277,6 +436,35 @@
 
 		regulator-always-on;
 		regulator-boot-on;
+	};
+
+	/*
+	 * WCD9385 audio codec for analog microphones (live DT wcd938x-codec:
+	 * reset TLMM 43, pm8350_s10 digital rails, pm8350c_bob mic bias,
+	 * stock micbias voltages 1.8 / 2.7 / 1.8 / 1.8 V).
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9385-codec";
+
+		pinctrl-0 = <&wcd_default>;
+		pinctrl-names = "default";
+
+		reset-gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&pm8350_s10>;
+		vdd-rxtx-supply = <&pm8350_s10>;
+		vdd-io-supply = <&pm8350_s10>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		#sound-dai-cells = <1>;
 	};
 
 	/* QCA6490 / WCN6856 Wi-Fi + Bluetooth PMU (live DT bt_qca6490 & cnss-qca6490). */
@@ -944,6 +1132,24 @@
 	status = "okay";
 };
 
+/*
+ * Live DT qcom,flash_led@ee00 & qcom,camera-flash@0:
+ * flash-source/torch-source use channels 0 and 1 (1-based <1>, <2>),
+ * torch max 500 mA, flash max 1500 mA, max duration 1280 ms.
+ */
+&pm8350c_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>, <2>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
 &pmk8350_rtc {
 	status = "okay";
 };
@@ -991,6 +1197,28 @@
 &remoteproc_slpi {
 	firmware-name = "qcom/sm8450/ferrari/dsp/slpi.mdt";
 	status = "okay";
+};
+
+/* RX SoundWire: WCD9385 RX slave (live DT wcd938x-rx-slave, 0x1170224). */
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+/* TX SoundWire: WCD9385 TX slave (live DT wcd938x-tx-slave, 0x1170223). */
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <1 1 2 3>;
+	};
 };
 
 &tlmm {
@@ -1114,6 +1342,14 @@
 		bias-disable;
 	};
 
+	wcd_default: wcd-reset-n-active-state {
+		pins = "gpio43";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-low;
+	};
+
 	wlan_en: wlan-en-state {
 		pins = "gpio80";
 		function = "gpio";
@@ -1203,4 +1439,18 @@
 
 &usb_1_qmpphy_out {
 	remote-endpoint = <&pmic_glink_ss_in>;
+};
+
+/* fsgen clock provider for LPASS RX/TX macros; no VA DMICs fitted. */
+&vamacro {
+	status = "okay";
+};
+
+/* Speaker amplifiers are I2C TFA9874 on i2c13; keep WSA macros disabled. */
+&wsa2macro {
+	status = "disabled";
+};
+
+&wsamacro {
+	status = "disabled";
 };
