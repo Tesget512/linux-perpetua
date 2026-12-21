@@ -159,6 +159,10 @@
 		};
 	};
 
+	project-info {
+		compatible = "oneplus,project-info";
+	};
+
 	reserved-memory {
 		cdsp_secure_heap: memory@80c00000 {
 			reg = <0x0 0x80c00000 0x0 0x100000>;
@@ -829,6 +833,17 @@
 	};
 };
 
+/*
+ * Live DT qcom,ipa@3e00000 loads ipa_fws (PAS ID 15) into ipa_gsi_region
+ * (0x8b910000, 40 KiB); ipa_fws.mdt lives alongside modem.mdt on modem_a.
+ */
+&ipa {
+	qcom,gsi-loader = "self";
+	memory-region = <&ipa_gsi_mem>;
+	firmware-name = "qcom/sm8450/ferrari/dsp/ipa_fws.mdt";
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
@@ -1032,6 +1047,36 @@
 		bias-pull-down;
 	};
 
+	qup_uart20_sleep: qup-uart20-sleep-state {
+		cts-pins {
+			pins = "gpio76";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		rts-pins {
+			pins = "gpio77";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio78";
+			function = "qup20";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio79";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
 	tert_mi2s_active: tert-mi2s-active-state {
 		sck-pins {
 			pins = "gpio121";
@@ -1091,8 +1136,12 @@
 };
 
 &uart20 {
+	/delete-property/ interrupts;
+	interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
+			      <&tlmm 79 IRQ_TYPE_EDGE_FALLING>;
 	pinctrl-0 = <&qup_uart20_default>;
-	pinctrl-names = "default";
+	pinctrl-1 = <&qup_uart20_sleep>;
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 
 	bluetooth {
