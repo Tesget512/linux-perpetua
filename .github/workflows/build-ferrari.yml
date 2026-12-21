@@ -109,7 +109,7 @@ jobs:
             flex gawk kmod libelf-dev libssl-dev lld llvm lz4 make \
             perl python3 python3-ply python3-venv tar xz-utils zstd
           python3 -m venv "${RUNNER_TEMP}/dtschema-venv"
-          "${RUNNER_TEMP}/dtschema-venv/bin/pip" install --quiet --upgrade pip dtschema ply
+          "${RUNNER_TEMP}/dtschema-venv/bin/pip" install --quiet --upgrade pip dtschema ply gitpython
           echo "${RUNNER_TEMP}/dtschema-venv/bin" >> "$GITHUB_PATH"
           echo "=== Toolchain versions ==="
           uname -m
@@ -246,12 +246,14 @@ jobs:
 
           # Run scripts/checkpatch.pl on the kernel/device series (excluding fork CI YAML).
           if [ -n "${BASE_COMMIT}" ] && git rev-parse --verify "${BASE_COMMIT}^" >/dev/null 2>&1; then
-            LAST_KERNEL=$(git log --format=%H --grep='devices: add Realme GT2 Pro (ferrari)' -n 1 || true)
-            [ -z "${LAST_KERNEL}" ] && LAST_KERNEL="HEAD"
-            echo "=== Running scripts/checkpatch.pl on ${BASE_COMMIT}^..${LAST_KERNEL} ===" | tee "${OUTDIR}/checkpatch.log"
+            echo "=== Running scripts/checkpatch.pl on ${BASE_COMMIT}^..HEAD (excluding .github/) ===" | tee "${OUTDIR}/checkpatch.log"
             set +e
-            scripts/checkpatch.pl --git "${BASE_COMMIT}^..${LAST_KERNEL}" 2>&1 | tee -a "${OUTDIR}/checkpatch.log"
-            CP_RC=${PIPESTATUS[0]}
+            CP_RC=0
+            for sha in $(git rev-list --reverse "${BASE_COMMIT}^..HEAD" -- . ':!.github'); do
+              scripts/checkpatch.pl --git "${sha}^..${sha}" 2>&1 | tee -a "${OUTDIR}/checkpatch.log"
+              rc=${PIPESTATUS[0]}
+              [ "${rc}" -ne 0 ] && CP_RC=${rc}
+            done
             set -e
             echo "CHECKPATCH_RC=${CP_RC}" >> "$GITHUB_ENV"
             echo "checkpatch exit code: ${CP_RC}"
