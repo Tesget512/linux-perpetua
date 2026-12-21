@@ -860,6 +860,15 @@ int ath11k_wow_init(struct ath11k *ar)
 	if (!test_bit(WMI_TLV_SERVICE_WOW, ar->wmi->wmi_ab->svc_map))
 		return 0;
 
+	/*
+	 * On a host that powers the link off in suspend (a device tree host
+	 * without PCIe DRV), link teardown while WCN6855 sits in M3 WoW
+	 * resets the SoC. Do not advertise WoWLAN there so the radio powers
+	 * down cleanly into D3cold instead. ACPI hosts keep it.
+	 */
+	if (ar->ab->hif.bus == ATH11K_BUS_PCI && ar->ab->suspend_drops_link)
+		return 0;
+
 	ar->wow.wowlan_support = ath11k_wowlan_support;
 
 	if (ar->wmi->wmi_ab->wlan_resource_config.rx_decap_mode ==
