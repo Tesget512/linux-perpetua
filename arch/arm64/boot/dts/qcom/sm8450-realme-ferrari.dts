@@ -95,6 +95,17 @@
 	};
 
 	/*
+	 * BLP907 2S pack: two 2500 mAh cells in series (7.74 V nominal,
+	 * 19.35 Wh / 5000 mAh single-cell equivalent). Cells in series carry
+	 * the same charge, so the pack design capacity at pack voltage is
+	 * 2500 mAh.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <2500000>;
+	};
+
+	/*
 	 * Live DT gpio_keys/vol_up actually emits KEY_VOLUMEDOWN (0x72) on
 	 * pm8350@1 gpio 6 (active low), while pmk8350 pon/resin emits
 	 * KEY_VOLUMEUP (0x73).
@@ -251,6 +262,7 @@
 	pmic-glink {
 		compatible = "oneplus,sm8450-pmic-glink", "qcom,sm8450-pmic-glink",
 			     "qcom,pmic-glink";
+		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
 		#address-cells = <1>;
 		#size-cells = <0>;
