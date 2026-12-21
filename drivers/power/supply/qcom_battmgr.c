@@ -38,6 +38,7 @@ enum qcom_battmgr_variant {
 	ASUS_BATTMGR_AI2202,
 	OPLUS_BATTMGR_KAANAPALI,
 	OPLUS_BATTMGR_SM8350,
+	OPLUS_BATTMGR_SM8450,
 	OPLUS_BATTMGR_SM8550,
 	OPLUS_BATTMGR_SM8750,
 	XIAOMI_BATTMGR_SM8350,
@@ -167,6 +168,7 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define NOTIF_OPLUS_TYPEC_STATE_CHANGE			0x55
 #define NOTIF_OPLUS_PLUGIN_IRQ				0x57
 #define NOTIF_OPLUS_APSD_DONE				0x58
+#define NOTIF_OPLUS_USB_STATE				0x64
 #define NOTIF_OPLUS_UFCS_DISABLE_MOS			0x73
 #define NOTIF_OPLUS_PD_SOURCECAP_DONE			0x79
 #define NOTIF_OPLUS_POWER_ROLE_STATUS			0x7d
@@ -918,7 +920,8 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 		if (ret <= 0)
 			return ret;
 	}
-	if (battmgr->oplus.series_cells && opcode == BATTMGR_BAT_PROPERTY_GET) {
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	    battmgr->oplus.series_cells && opcode == BATTMGR_BAT_PROPERTY_GET) {
 		ret = qcom_battmgr_oplus_gauge_property(battmgr, property);
 		if (ret <= 0)
 			return ret;
@@ -1232,6 +1235,10 @@ static int qcom_battmgr_bat_oplus_update(struct qcom_battmgr *battmgr,
 		 status->status == POWER_SUPPLY_STATUS_CHARGING &&
 		 status->current_now < 0)
 		status->status = POWER_SUPPLY_STATUS_DISCHARGING;
+	else if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+		 status->status == POWER_SUPPLY_STATUS_CHARGING &&
+		 !qcom_battmgr_oplus_source_online(battmgr))
+		status->status = POWER_SUPPLY_STATUS_DISCHARGING;
 
 out_unlock:
 	mutex_unlock(&battmgr->lock);
@@ -1345,6 +1352,7 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	    battmgr->variant == QCOM_BATTMGR_X1E80100)
 		ret = qcom_battmgr_bat_sc8280xp_update(battmgr, psp);
 	else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+		 battmgr->variant == OPLUS_BATTMGR_SM8450 ||
 		 battmgr->variant == OPLUS_BATTMGR_SM8750)
 		ret = qcom_battmgr_bat_oplus_update(battmgr, psp);
 	else
@@ -2923,6 +2931,24 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
 			return;
 		}
+	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
+		switch (notification) {
+		case NOTIF_OPLUS_OTG_ENABLE:
+		case NOTIF_OPLUS_OTG_DISABLE:
+		case NOTIF_OPLUS_PLUGIN_IRQ:
+		case NOTIF_OPLUS_APSD_DONE:
+		case NOTIF_OPLUS_PD_SOURCECAP_DONE:
+		case NOTIF_OPLUS_TYPEC_STATE_CHANGE:
+		case NOTIF_OPLUS_USB_STATE:
+		case NOTIF_OPLUS_POWER_ROLE_STATUS:
+			power_supply_changed(battmgr->usb_psy);
+			if (battmgr->bat_psy)
+				power_supply_changed(battmgr->bat_psy);
+			return;
+		case NOTIF_OPLUS_CID_DETECT:
+		case NOTIF_OPLUS_UFCS_DISABLE_MOS:
+			return;
+		}
 	}
 
 	if (qcom_battmgr_has_charge_hold(battmgr) && battmgr->bat_psy) {
@@ -3264,9 +3290,15 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			break;
 		case BATT_VOLT_OCV:
 			battmgr->status.voltage_ocv = le32_to_cpu(resp->intval.value);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+			    battmgr->oplus.series_cells > 1)
+				battmgr->status.voltage_ocv *= battmgr->oplus.series_cells;
 			break;
 		case BATT_VOLT_NOW:
 			battmgr->status.voltage_now = le32_to_cpu(resp->intval.value);
+			if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+			    battmgr->oplus.series_cells > 1)
+				battmgr->status.voltage_now *= battmgr->oplus.series_cells;
 			break;
 		case BATT_VOLT_MAX:
 			battmgr->info.voltage_max = le32_to_cpu(resp->intval.value);
@@ -3274,6 +3306,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		case BATT_CURR_NOW:
 			/* Oplus firmware counts discharge as positive. */
 			if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+			    battmgr->variant == OPLUS_BATTMGR_SM8450 ||
 			    battmgr->variant == OPLUS_BATTMGR_SM8750)
 				battmgr->status.current_now = -le32_to_cpu(resp->intval.value); /* FG1 + FG2 */
 			else
@@ -4972,6 +5005,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 static const struct of_device_id qcom_battmgr_of_variants[] = {
 	{ .compatible = "asus,ai2202-pmic-glink", .data = (void *)ASUS_BATTMGR_AI2202 },
 	{ .compatible = "oneplus,sm8350-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8350 },
+	{ .compatible = "oneplus,sm8450-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8450 },
 	{ .compatible = "oneplus,sm8550-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8550 },
 	{ .compatible = "oneplus,sm8750-pmic-glink", .data = (void *)OPLUS_BATTMGR_SM8750 },
 	{ .compatible = "qcom,glymur-pmic-glink", .data = (void *)QCOM_BATTMGR_X1E80100 },
@@ -5219,7 +5253,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 	/* No end threshold: the firmware ends the charge. */
 	battmgr->oplus.end_threshold = 100;
 
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8450) &&
 	    !device_property_read_u32(dev, "oneplus,series-cells", &battmgr->oplus.series_cells) &&
 	    !battmgr->oplus.series_cells)
 		return dev_err_probe(dev, -EINVAL, "invalid oneplus,series-cells\n");
