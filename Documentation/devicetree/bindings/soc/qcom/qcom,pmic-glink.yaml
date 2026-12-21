@@ -171,11 +171,10 @@ properties:
     minimum: 1
     maximum: 4
     description:
-      The number of cells in series in the battery. OnePlus' Kaanapali
-      charger firmware measures one cell through the standard battery
-      properties and both in its own gauge readings, which the host then
-      reports for the pack. On OnePlus/OPLUS SM8450, the standard per-cell
-      voltage properties are scaled by this value to match the pack frame.
+      The number of cells in series in the battery. OnePlus/OPLUS SM8450 and
+      Kaanapali charger firmwares measure one cell through the standard battery
+      properties and both in their own gauge buffer readings, which the host
+      then reports for the pack.
 
   oneplus,wireless-receiver:
     $ref: /schemas/types.yaml#/definitions/phandle
@@ -240,6 +239,7 @@ allOf:
                 - oneplus,kaanapali-pmic-glink
     then:
       properties:
+        monitored-battery: false
         oneplus,series-cells: false
   - if:
       not:
@@ -249,7 +249,6 @@ allOf:
               const: oneplus,kaanapali-pmic-glink
     then:
       properties:
-        monitored-battery: false
         oneplus,wireless-receiver: false
         regulator-wls-boost: false
   - if:
