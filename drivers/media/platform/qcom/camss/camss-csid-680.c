@@ -226,6 +226,9 @@ static void __csid_configure_top(struct csid_device *csid)
 {
 	u32 val;
 
+	if (csid->res->is_lite)
+		return;
+
 	val = CSID_TOP_IO_PATH_CFG0_OUTPUT_IFE_EN | CSID_TOP_IO_PATH_CFG0_INTERNAL_CSID;
 	writel(val, csid->camss->csid_wrapper_base +
 	    CSID_TOP_IO_PATH_CFG0(csid->id));
