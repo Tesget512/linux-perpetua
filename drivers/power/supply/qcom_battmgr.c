@@ -213,9 +213,10 @@ MODULE_PARM_DESC(charge_hold_floor,
 #define OPLUS_SOURCE_PDOS				7
 
 /*
- * Kaanapali: the stock charger's own gauge readings, in the same kind of
- * buffer. The standard battery properties measure one cell of a pack of
- * cells in series; this buffer has both cells.
+ * OPLUS SM8450 and Kaanapali: the stock charger's own gauge readings, in the
+ * same kind of buffer. The standard battery properties measure one cell of a
+ * pack of cells in series (or fall back to the PMIC gauge); this buffer
+ * carries the external pack fuel gauge readings for both cells.
  */
 #define BATTMGR_OPLUS_GAUGE_BUFFER			0x10000
 #define OPLUS_GAUGE_TEMP				0	/* 0.1 degC */
@@ -868,9 +869,15 @@ static int qcom_battmgr_oplus_gauge_property(struct qcom_battmgr *battmgr, int p
 		battmgr->status.soh_percent = gauge[OPLUS_GAUGE_SOH];
 		break;
 	case BATT_VOLT_NOW:
-		battmgr->status.voltage_now = (gauge[OPLUS_GAUGE_CELL_MAX_UV] +
-					       gauge[OPLUS_GAUGE_CELL_MIN_MV] * 1000) *
-					      oplus->series_cells / 2;
+		if (gauge[OPLUS_GAUGE_CELL_MIN_MV])
+			battmgr->status.voltage_now =
+				(gauge[OPLUS_GAUGE_CELL_MAX_UV] +
+				 gauge[OPLUS_GAUGE_CELL_MIN_MV] * 1000) *
+				oplus->series_cells / 2;
+		else
+			battmgr->status.voltage_now =
+				gauge[OPLUS_GAUGE_CELL_MAX_UV] *
+				oplus->series_cells;
 		break;
 	case BATT_CURR_NOW:
 		battmgr->status.current_now = -(s32)gauge[OPLUS_GAUGE_CURRENT];
@@ -920,7 +927,8 @@ static int qcom_battmgr_request_property(struct qcom_battmgr *battmgr, int opcod
 		if (ret <= 0)
 			return ret;
 	}
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8450) &&
 	    battmgr->oplus.series_cells && opcode == BATTMGR_BAT_PROPERTY_GET) {
 		ret = qcom_battmgr_oplus_gauge_property(battmgr, property);
 		if (ret <= 0)
@@ -3177,7 +3185,8 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 		return;
 	}
 
-	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI &&
+	if ((battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8450) &&
 	    opcode == BATTMGR_OPLUS_GAUGE_BUFFER) {
 		const struct qcom_battmgr_oplus_buffer_response *buffer = (const void *)resp;
 		unsigned int i;
@@ -3185,6 +3194,9 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 
 		size = len == sizeof(*buffer) ? le32_to_cpu(buffer->data_size) : 0;
 		if (size < sizeof(battmgr->oplus.gauge) || size > sizeof(buffer->data)) {
+			dev_warn_ratelimited(battmgr->dev,
+					     "unexpected OPLUS gauge buffer len=%zu size=%u\n",
+					     len, size);
 			battmgr->error = -ENODATA;
 			goto out_complete;
 		}
