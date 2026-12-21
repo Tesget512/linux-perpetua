@@ -18,6 +18,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -79,11 +80,70 @@ static const struct reg_sequence tfa9873_b0_init[] = {
 	{ 0xd5, 0x004d },
 };
 
+struct tfa987x {
+	struct regmap *regmap;
+	struct mutex lock;
+	bool amp_enabled;
+	bool unmuted;
+};
+
+static int tfa987x_amp_get(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa->lock);
+	ucontrol->value.integer.value[0] = tfa->amp_enabled;
+
+	return 0;
+}
+
+static int tfa987x_amp_put(struct snd_kcontrol *kcontrol,
+			   struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(component);
+	bool enable = ucontrol->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&tfa->lock);
+	if (tfa->amp_enabled == enable)
+		return 0;
+
+	tfa->amp_enabled = enable;
+
+	ret = regmap_update_bits(tfa->regmap, TFA987X_TDM_CFG3,
+				 TFA987X_TDM_CFG3_SPKE,
+				 enable ? TFA987X_TDM_CFG3_SPKE : 0);
+	if (ret)
+		return ret;
+
+	ret = regmap_update_bits(tfa->regmap, TFA987X_SYS_CTRL0,
+				 TFA987X_SYS_CTRL0_AMPE,
+				 (tfa->unmuted && enable) ?
+				 TFA987X_SYS_CTRL0_AMPE : 0);
+	if (ret)
+		return ret;
+
+	return 1;
+}
+
+static const struct snd_kcontrol_new tfa987x_controls[] = {
+	SOC_SINGLE_BOOL_EXT("Amp Switch", 0, tfa987x_amp_get, tfa987x_amp_put),
+};
+
 static int tfa987x_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 {
-	return snd_soc_component_update_bits(dai->component, TFA987X_SYS_CTRL0,
-					     TFA987X_SYS_CTRL0_AMPE,
-					     mute ? 0 : TFA987X_SYS_CTRL0_AMPE);
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(dai->component);
+
+	guard(mutex)(&tfa->lock);
+	tfa->unmuted = !mute;
+
+	return regmap_update_bits(tfa->regmap, TFA987X_SYS_CTRL0,
+				  TFA987X_SYS_CTRL0_AMPE,
+				  (!mute && tfa->amp_enabled) ?
+				  TFA987X_SYS_CTRL0_AMPE : 0);
 }
 
 static const struct snd_soc_dapm_widget tfa987x_dapm_widgets[] = {
@@ -97,6 +157,8 @@ static const struct snd_soc_dapm_route tfa987x_dapm_routes[] = {
 };
 
 static const struct snd_soc_component_driver tfa987x_component = {
+	.controls		= tfa987x_controls,
+	.num_controls		= ARRAY_SIZE(tfa987x_controls),
 	.dapm_widgets		= tfa987x_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(tfa987x_dapm_widgets),
 	.dapm_routes		= tfa987x_dapm_routes,
@@ -133,10 +195,18 @@ static int tfa987x_i2c_probe(struct i2c_client *i2c)
 {
 	struct device *dev = &i2c->dev;
 	struct gpio_desc *reset;
+	struct tfa987x *tfa;
 	struct regmap *regmap;
 	unsigned int rev;
 	u32 slot = 0;
 	int ret;
+
+	tfa = devm_kzalloc(dev, sizeof(*tfa), GFP_KERNEL);
+	if (!tfa)
+		return -ENOMEM;
+
+	mutex_init(&tfa->lock);
+	tfa->amp_enabled = true;
 
 	ret = devm_regulator_get_enable(dev, "vddd");
 	if (ret)
@@ -160,6 +230,9 @@ static int tfa987x_i2c_probe(struct i2c_client *i2c)
 	regmap = devm_regmap_init_i2c(i2c, &tfa987x_regmap_config);
 	if (IS_ERR(regmap))
 		return PTR_ERR(regmap);
+
+	tfa->regmap = regmap;
+	i2c_set_clientdata(i2c, tfa);
 
 	ret = regmap_read(regmap, TFA987X_REV, &rev);
 	if (ret)
