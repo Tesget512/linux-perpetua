@@ -109,7 +109,7 @@ jobs:
             flex gawk kmod libelf-dev libssl-dev lld llvm lz4 make \
             perl python3 python3-ply python3-venv tar xz-utils zstd
           python3 -m venv "${RUNNER_TEMP}/dtschema-venv"
-          "${RUNNER_TEMP}/dtschema-venv/bin/pip" install --quiet --upgrade pip dtschema
+          "${RUNNER_TEMP}/dtschema-venv/bin/pip" install --quiet --upgrade pip dtschema ply
           echo "${RUNNER_TEMP}/dtschema-venv/bin" >> "$GITHUB_PATH"
           echo "=== Toolchain versions ==="
           uname -m
