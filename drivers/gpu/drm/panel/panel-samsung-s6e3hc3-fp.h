@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * /dev/fp_illumination for the Samsung S6E3HC3: drives the panel's factory
- * global HBM commands (WRCTRLD 0xe0, DBV 0x0eff) while the compositor presents
- * the optical sensor illumination spot, and restores normal mode (WRCTRLD 0x20)
- * and the requested backlight level on disable, close, blank, or timeout.
+ * global HBM sequence (WRCTRLD 0xe0, DBV 0x0eff, emission duty 0x65=0x00ac
+ * and 0xf7 0x0f latch) while the compositor presents the optical sensor
+ * illumination spot, and restores normal mode (WRCTRLD 0x28), the requested
+ * backlight level and normal emission duty (0x65=0x015e) on disable, close,
+ * blank, or timeout.
  *
  * Lock ordering: fp->lock is always outer to ctx->lock.
  */
@@ -55,10 +57,24 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	mode_flags = ctx->dsi->mode_flags;
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
+	/*
+	 * Stock timing@wqhd_sdc_120 qcom,mdss-dsi-hbm-off-command:
+	 * restore normal dimming (WRCTRLD 0x28) and requested backlight,
+	 * restore normal emission duty via 0xbd/0x65 (0x015e), and latch.
+	 */
 	dsi_ctx = (struct mipi_dsi_multi_context) { .dsi = ctx->dsi };
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0x28);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
+	mipi_dsi_msleep(&dsi_ctx, 8);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb9, 0x65);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x01, 0x5e, 0x01, 0x5e,
+				     0x01, 0x5e);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	ctx->dsi->mode_flags = mode_flags;
 
@@ -90,11 +106,27 @@ static int s6e3hc3_fp_on_locked(struct s6e3hc3 *ctx)
 	mode_flags = ctx->dsi->mode_flags;
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
-	/* Stock qcom,mdss-dsi-hbm-on-command: WRCTRLD 0xe0, peak DBV 0x0eff (3839). */
+	/*
+	 * Stock timing@wqhd_sdc_120 qcom,mdss-dsi-hbm-on-command:
+	 * sync frame, enable HBM (WRCTRLD 0xe0) at peak DBV 0x0eff (3839),
+	 * switch emission duty via 0xbd/0x65 (0x00ac), and latch with 0xf7 0x0f.
+	 */
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+	mipi_dsi_msleep(&dsi_ctx, 8);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0xe0);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 				     0x0e, 0xff);
+	mipi_dsi_msleep(&dsi_ctx, 8);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x02, 0xb9, 0x65);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x65, 0x00, 0xac, 0x00, 0xac,
+				     0x00, 0xac);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
 	ctx->dsi->mode_flags = mode_flags;
 
