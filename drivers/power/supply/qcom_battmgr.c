@@ -2466,15 +2466,15 @@ static void qcom_battmgr_oplus_sm8450_vote_limits(struct qcom_battmgr *battmgr)
 	if (!battmgr->charge_limit.max_ua) {
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
 						    BATT_CHG_CTRL_LIM_MAX, 0);
-		if (ret) {
-			dev_warn(battmgr->dev,
-				 "failed to read max charge current: %d\n", ret);
+		if (ret || !battmgr->charge_limit.max_ua) {
+			if (ret)
+				dev_warn(battmgr->dev,
+					 "failed to read max charge current: %d\n", ret);
 			return;
 		}
 	}
 
-	if (battmgr->charge_limit.max_ua)
-		fcc_ua = min(fcc_ua, battmgr->charge_limit.max_ua);
+	fcc_ua = min(fcc_ua, battmgr->charge_limit.max_ua);
 
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
 					    BATT_CHG_CTRL_LIM, fcc_ua);
@@ -3380,7 +3380,17 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 				battmgr->status.voltage_now *= battmgr->oplus.series_cells;
 			break;
 		case BATT_VOLT_MAX:
-			battmgr->info.voltage_max = le32_to_cpu(resp->intval.value);
+			val = le32_to_cpu(resp->intval.value);
+			/*
+			 * Oplus SM8450/SM8750 ADSP caches the mV float-voltage
+			 * vote written to BATTMGR_BAT_PROPERTY_SET(BATT_VOLT_MAX)
+			 * verbatim in the GET slot.
+			 */
+			if ((battmgr->variant == OPLUS_BATTMGR_SM8450 ||
+			     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
+			    val && val < 100000)
+				val *= 1000;
+			battmgr->info.voltage_max = val;
 			break;
 		case BATT_CURR_NOW:
 			/* Oplus firmware counts discharge as positive. */
@@ -4136,8 +4146,10 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		/* A restarted firmware dropped the host's suspend votes. */
 		battmgr->oplus.input_suspended = false;
 		battmgr->oplus.input_cut = false;
-		if (battmgr->variant == OPLUS_BATTMGR_SM8450)
+		if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
 			battmgr->charge_limit.max_ua = 0;
+			battmgr->charge_limit.applied_ua = 0;
+		}
 
 		/*
 		 * A charger plugged in before the service came up sent its
@@ -4992,7 +5004,7 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 {
 	struct qcom_battmgr *battmgr = container_of(to_delayed_work(work),
 						    struct qcom_battmgr, oplus_poll_work);
-	bool bat_changed, usb_changed, policy_changed;
+	bool bat_changed, usb_changed, policy_changed, input_suspended;
 	unsigned int usb_type;
 	int status, percent;
 	bool online, wls;
@@ -5024,10 +5036,15 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	mutex_lock(&battmgr->lock);
 	/* The host keeps the charge thresholds: follow the charge level. */
 	policy_changed = qcom_battmgr_oplus_follow_policy(battmgr);
+	if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+	    battmgr->usb.online && battmgr->oplus.charging &&
+	    battmgr->oplus.charge_current_ua && !battmgr->charge_limit.applied_ua)
+		qcom_battmgr_oplus_sm8450_vote_limits(battmgr);
 	status = battmgr->status.status;
 	percent = battmgr->status.percent;
 	online = battmgr->usb.online;
 	usb_type = battmgr->usb.usb_type;
+	input_suspended = battmgr->oplus.input_suspended;
 	mutex_unlock(&battmgr->lock);
 
 	usb_changed = online != battmgr->poll_online ||
@@ -5040,8 +5057,12 @@ static void qcom_battmgr_oplus_poll_worker(struct work_struct *work)
 	battmgr->poll_wls = wls;
 	battmgr->poll_usb_type = usb_type;
 
-	if (usb_changed)
+	if (usb_changed) {
 		power_supply_changed(battmgr->usb_psy);
+		if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
+		    online && !input_suspended)
+			schedule_work(&battmgr->oplus_charging_work);
+	}
 	if (bat_changed)
 		power_supply_changed(battmgr->bat_psy);
 
