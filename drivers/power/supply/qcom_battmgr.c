@@ -898,7 +898,10 @@ static int qcom_battmgr_oplus_gauge_property(struct qcom_battmgr *battmgr, int p
 		battmgr->info.cycle_count = gauge[OPLUS_GAUGE_CYCLES];
 		break;
 	case BATT_CHG_FULL:
-		battmgr->info.last_full_capacity = gauge[OPLUS_GAUGE_FULL] * 1000;
+		battmgr->info.last_full_capacity =
+			gauge[OPLUS_GAUGE_FULL] ?
+			gauge[OPLUS_GAUGE_FULL] * 1000 :
+			battmgr->design_uah;
 		break;
 	}
 
