@@ -205,8 +205,6 @@ static int s6e3hc3_on(struct s6e3hc3 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
-	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
-
 	return dsi_ctx.accum_err;
 }
 
