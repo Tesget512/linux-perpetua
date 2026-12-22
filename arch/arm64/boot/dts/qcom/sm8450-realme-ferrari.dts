@@ -473,19 +473,6 @@
 			};
 		};
 
-		wlc-thermal {
-			polling-delay-passive = <250>;
-			thermal-sensors = <&pmk8350_adc_tm 6>;
-
-			trips {
-				active-config0 {
-					temperature = <75000>;
-					hysteresis = <4000>;
-					type = "passive";
-				};
-			};
-		};
-
 		xo-thermal {
 			polling-delay-passive = <250>;
 			thermal-sensors = <&pmk8350_adc_tm 7>;
@@ -1332,13 +1319,6 @@
 		qcom,hw-settle-time-us = <200>;
 	};
 
-	wlc-therm@6 {
-		reg = <6>;
-		io-channels = <&pmk8350_vadc PM8350B_ADC7_GPIO2_100K_PU>;
-		qcom,ratiometric;
-		qcom,hw-settle-time-us = <200>;
-	};
-
 	xo-therm@7 {
 		reg = <7>;
 		io-channels = <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>;
@@ -1418,13 +1398,6 @@
 		qcom,hw-settle-time = <200>;
 		qcom,ratiometric;
 		label = "pm8350b_usb_conn_therm";
-	};
-
-	channel@34b {
-		reg = <PM8350B_ADC7_GPIO2_100K_PU>;
-		qcom,hw-settle-time = <200>;
-		qcom,ratiometric;
-		label = "pm8350b_wl_chg_therm";
 	};
 
 	channel@403 {
