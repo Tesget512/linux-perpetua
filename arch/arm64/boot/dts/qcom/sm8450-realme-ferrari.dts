@@ -917,12 +917,6 @@
 };
 
 /*
- * Keep &crypto at sm8450.dtsi default (matching sm8475-nothing-pong.dts):
- * disabling it lets aggre2_noc/mc_virt reach sync_state() and drop boot
- * interconnect floors before remoteproc_cdsp boots, causing -110 timeout.
- */
-
-/*
  * Live DT qcom,gpii-mask on RMX3301:
  * - gpi_dma0 (@900000): 0x7e (matches sm8450.dtsi; GPII 0 is static/reserved)
  * - gpi_dma1 (@a00000): 0x3f (channels 0..5 only; channel 6 not for APPS)

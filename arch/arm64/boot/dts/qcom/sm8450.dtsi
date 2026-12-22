@@ -3119,6 +3119,9 @@
 					<&rpmhpd RPMHPD_MXC>;
 			power-domain-names = "cx", "mxc";
 
+			interconnects = <&nsp_noc MASTER_CDSP_PROC QCOM_ICC_TAG_ALWAYS
+					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+
 			memory-region = <&cdsp_mem>;
 
 			qcom,qmp = <&aoss_qmp>;
@@ -5513,6 +5516,9 @@
 				 <&apps_smmu 0x59f 0x0>;
 			interconnects = <&aggre2_noc MASTER_CRYPTO 0 &mc_virt SLAVE_EBI1 0>;
 			interconnect-names = "memory";
+
+			/* The QCE driver is unsupported (CRYPTO_DEV_QCE depends on BROKEN). */
+			status = "disabled";
 		};
 
 		sdhc_2: mmc@8804000 {
