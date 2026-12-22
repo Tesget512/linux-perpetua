@@ -12,6 +12,7 @@
 #include <dt-bindings/iio/qcom,spmi-adc7-pmr735a.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 
@@ -1097,6 +1098,16 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		port@1 {
+			reg = <1>;
+
+			csiphy1_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&cam_main_ep>;
+			};
+		};
+
 		port@3 {
 			reg = <3>;
 
@@ -1106,11 +1117,70 @@
 				remote-endpoint = <&cam_ultrawide_ep>;
 			};
 		};
+
+		port@5 {
+			reg = <5>;
+
+			csiphy5_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0>;
+				remote-endpoint = <&cam_micro_ep>;
+			};
+		};
 	};
 };
 
 &cci0 {
 	status = "okay";
+};
+
+&cci0_i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Rear main: Sony IMX766 (cam-sensor0, CSIPHY1 3-trio C-PHY, MCLK1, reset gpio120). */
+	camera@10 {
+		compatible = "sony,imx766";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_main_default>;
+		pinctrl-names = "default";
+
+		vio-supply = <&pm8350c_l2>;
+		vana-supply = <&pm8010i_l3>;
+		vana1-supply = <&pm8010i_l5>;
+		vdig-supply = <&pm8010i_l1>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+		lens-focus = <&cam_main_lens>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_main_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <537600000>;
+				remote-endpoint = <&csiphy1_ep>;
+			};
+		};
+	};
+
+	/* Main camera autofocus VCM: AK7377 (actuator0, cam_vaf=pm8010i_l6). */
+	cam_main_lens: camera-lens@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+
+		vdd-supply = <&pm8010i_l6>;
+		vio-supply = <&pm8350c_l2>;
+	};
 };
 
 &cci0_i2c1 {
@@ -1145,6 +1215,46 @@
 				data-lanes = <1 2 3 4>;
 				link-frequencies = /bits/ 64 <700000000>;
 				remote-endpoint = <&csiphy3_ep>;
+			};
+		};
+	};
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci1_i2c0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Rear microscope: GalaxyCore GC02M1B (cam-sensor3, CSIPHY5 1-lane D-PHY, MCLK3, reset gpio118). */
+	camera@37 {
+		compatible = "galaxycore,gc02m1";
+		reg = <0x37>;
+
+		clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK3_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 118 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_micro_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&pm8010i_l4>;
+		dovdd-supply = <&pm8350c_l2>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			cam_micro_ep: endpoint {
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+				remote-endpoint = <&csiphy5_ep>;
 			};
 		};
 	};
@@ -1272,6 +1382,12 @@
 	qcom,gsi-loader = "self";
 	memory-region = <&ipa_gsi_mem>;
 	firmware-name = "qcom/sm8450/ferrari/dsp/ipa_fws.mdt";
+	status = "okay";
+};
+
+/* Live DT qcom,vidc@aa00000: VPU20 4-pipe video codec (vpu20_4v.mbn). */
+&iris {
+	firmware-name = "qcom/sm8450/ferrari/vpu20_4v.mbn";
 	status = "okay";
 };
 
@@ -1638,6 +1754,38 @@
 		drive-strength = <16>;
 		output-low;
 		bias-pull-down;
+	};
+
+	cam_main_default: cam-main-default-state {
+		mclk-pins {
+			pins = "gpio101";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio120";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	cam_micro_default: cam-micro-default-state {
+		mclk-pins {
+			pins = "gpio103";
+			function = "cam_mclk";
+			drive-strength = <4>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio118";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	cam_uw_default: cam-uw-default-state {
