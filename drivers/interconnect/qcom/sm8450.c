@@ -1335,9 +1335,21 @@ static struct qcom_icc_bcm bcm_mc0 = {
 	.nodes = { &ebi },
 };
 
+/*
+ * MC3 and SH5 are the DDR and LLCC fast-path BCMs. The vendor kernel's
+ * dcvs-fp keeps them at their lowest level (y = 1) while the APSS is
+ * awake and at 0 in its sleep set. Vote that lowest level in every set
+ * that has a DDR or LLCC vote.
+ */
+static struct qcom_icc_bcm bcm_mc3 = {
+	.name = "MC3",
+	.enable_mask = BIT(0),
+	.num_nodes = 1,
+	.nodes = { &ebi },
+};
+
 static struct qcom_icc_bcm bcm_mm0 = {
 	.name = "MM0",
-	.keepalive = true,
 	.num_nodes = 1,
 	.nodes = { &qns_mem_noc_hf },
 };
@@ -1393,6 +1405,13 @@ static struct qcom_icc_bcm bcm_sh1 = {
 		   &qnm_nsp_gemnoc, &qnm_pcie,
 		   &qnm_snoc_gc, &qns_gem_noc_cnoc,
 		   &qns_pcie },
+};
+
+static struct qcom_icc_bcm bcm_sh5 = {
+	.name = "SH5",
+	.enable_mask = BIT(0),
+	.num_nodes = 1,
+	.nodes = { &qns_llcc },
 };
 
 static struct qcom_icc_bcm bcm_sn0 = {
@@ -1616,6 +1635,7 @@ static const struct qcom_icc_desc sm8450_config_noc = {
 static struct qcom_icc_bcm * const gem_noc_bcms[] = {
 	&bcm_sh0,
 	&bcm_sh1,
+	&bcm_sh5,
 	&bcm_sh0_disp,
 	&bcm_sh1_disp,
 };
@@ -1673,6 +1693,7 @@ static const struct qcom_icc_desc sm8450_lpass_ag_noc = {
 static struct qcom_icc_bcm * const mc_virt_bcms[] = {
 	&bcm_acv,
 	&bcm_mc0,
+	&bcm_mc3,
 	&bcm_acv_disp,
 	&bcm_mc0_disp,
 };
