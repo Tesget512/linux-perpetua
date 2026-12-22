@@ -8,11 +8,20 @@
 
 #include <linux/backlight.h>
 #include <linux/delay.h>
+#include <linux/fp_illumination.h>
+#include <linux/fs.h>
 #include <linux/gpio/consumer.h>
+#include <linux/jiffies.h>
+#include <linux/kref.h>
+#include <linux/miscdevice.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/uaccess.h>
+#include <linux/workqueue.h>
 
 #include <video/mipi_display.h>
 
@@ -33,13 +42,23 @@ static const struct regulator_bulk_data s6e3hc3_supplies[] = {
 	{ .supply = "avdd" },
 };
 
+struct s6e3hc3_fp;
+
 struct s6e3hc3 {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct drm_dsc_config dsc;
 	struct regulator_bulk_data *supplies;
 	struct gpio_desc *reset_gpio;
+	/* Serialises panel_on, fp_active and DSI writes; inner to fp->lock. */
+	struct mutex lock;
+	struct delayed_work fp_timeout;
+	struct s6e3hc3_fp *fp;
+	bool panel_on;
+	bool fp_active;
 };
+
+#include "panel-samsung-s6e3hc3-fp.h"
 
 static inline struct s6e3hc3 *to_s6e3hc3(struct drm_panel *panel)
 {
@@ -186,6 +205,8 @@ static int s6e3hc3_on(struct s6e3hc3 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x1f, 0x00);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
 	return dsi_ctx.accum_err;
 }
 
@@ -221,7 +242,11 @@ static int s6e3hc3_enable(struct drm_panel *panel)
 	struct s6e3hc3 *ctx = to_s6e3hc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	mutex_lock(&ctx->lock);
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+	if (!dsi_ctx.accum_err)
+		ctx->panel_on = true;
+	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
 }
@@ -231,12 +256,19 @@ static int s6e3hc3_disable(struct drm_panel *panel)
 	struct s6e3hc3 *ctx = to_s6e3hc3(panel);
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 
+	mutex_lock(&ctx->lock);
+	s6e3hc3_fp_off_locked(ctx);
+	cancel_delayed_work(&ctx->fp_timeout);
+	ctx->fp_active = false;
+	ctx->panel_on = false;
+
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 21);
 	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
 	mipi_dsi_msleep(&dsi_ctx, 101);
+	mutex_unlock(&ctx->lock);
 
 	return dsi_ctx.accum_err;
 }
@@ -285,14 +317,26 @@ static int s6e3hc3_bl_update_status(struct backlight_device *bl)
 	struct mipi_dsi_device *dsi = bl_get_data(bl);
 	struct s6e3hc3 *ctx = mipi_dsi_get_drvdata(dsi);
 	u16 brightness = backlight_get_brightness(bl);
+	unsigned long mode_flags;
 	int ret;
 
-	if (!ctx->panel.prepared)
+	mutex_lock(&ctx->lock);
+	if (!ctx->panel_on) {
+		mutex_unlock(&ctx->lock);
 		return 0;
+	}
+	if (ctx->fp_active) {
+		if (backlight_is_blank(bl) || !brightness)
+			s6e3hc3_fp_off_locked(ctx);
+		mutex_unlock(&ctx->lock);
+		return 0;
+	}
 
+	mode_flags = dsi->mode_flags;
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
-	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	dsi->mode_flags = mode_flags;
+	mutex_unlock(&ctx->lock);
 
 	return ret < 0 ? ret : 0;
 }
@@ -337,6 +381,10 @@ static int s6e3hc3_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
+	ret = devm_mutex_init(dev, &ctx->lock);
+	if (ret)
+		return ret;
+	INIT_DELAYED_WORK(&ctx->fp_timeout, s6e3hc3_fp_timeout);
 	mipi_dsi_set_drvdata(dsi, ctx);
 
 	dsi->lanes = 4;
@@ -350,6 +398,12 @@ static int s6e3hc3_probe(struct mipi_dsi_device *dsi)
 	if (IS_ERR(ctx->panel.backlight))
 		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 				     "Failed to create backlight\n");
+
+	/* After the backlight: devm LIFO tears down fp before backlight/DSI. */
+	ret = s6e3hc3_fp_init(ctx);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "failed to register fingerprint illumination\n");
 
 	ctx->dsc.dsc_version_major = 1;
 	ctx->dsc.dsc_version_minor = 2;
