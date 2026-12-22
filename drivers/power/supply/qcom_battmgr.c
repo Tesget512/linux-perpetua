@@ -113,6 +113,8 @@ enum qcom_battmgr_variant {
 #define USB_ADAP_TYPE			7
 #define USB_MOISTURE_DET_EN		8
 #define USB_MOISTURE_DET_STS		9
+/* SM8450 VBUS collapse status is 11; 14 is USB_OTG_AP_ENABLE there. */
+#define USB_SM8450_VBUS_COLLAPSE_STATUS	11
 #define USB_VBUS_COLLAPSE_STATUS	14
 #define USB_OTG_AP_ENABLE		17
 #define USB_CID_STATUS			21
@@ -506,6 +508,9 @@ struct qcom_battmgr_oplus {
 	/* The board's input limits for a 9 V PD source and a wall charger. */
 	u32 pd_9v_max_ma;
 	u32 wall_max_ma;
+	/* Board FCC/FV targets from monitored-battery (0 if unset). */
+	u32 charge_current_ua;
+	u32 charge_voltage_mv;
 };
 
 /*
@@ -1314,7 +1319,8 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 	}
 
 	/* The host's charge policy, which needs no firmware to read. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750 ||
+	if (battmgr->variant == OPLUS_BATTMGR_SM8450 ||
+	    battmgr->variant == OPLUS_BATTMGR_SM8750 ||
 	    battmgr->variant == OPLUS_BATTMGR_KAANAPALI) {
 		switch (psp) {
 		case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
@@ -2417,16 +2423,67 @@ static int qcom_battmgr_oplus_get(struct qcom_battmgr *battmgr, int property, u3
 }
 
 /*
- * The Kaanapali and SM8750 Oplus firmwares charge only as the host tells
- * them to: the host enables charging and sets the input limit. Kaanapali
- * takes these through the Oplus properties; SM8750, which runs the charger
- * on the ADSP rather than the SOCCP, through the battery and USB ones, as
- * the stock HAL does for a firmware without SOCCP.
+ * The Kaanapali, SM8450 and SM8750 Oplus firmwares charge only as the host
+ * tells them to: the host enables charging and sets the input limit (and on
+ * SM8450 "ap ctl" firmware, also votes FCC and FV). Kaanapali takes these
+ * through the Oplus properties; SM8450 and SM8750, which run the charger on
+ * the ADSP rather than the SOCCP, through the battery and USB ones, as the
+ * stock HAL does for a firmware without SOCCP.
  */
 static bool qcom_battmgr_oplus_host_charging(struct qcom_battmgr *battmgr)
 {
 	return battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+	       battmgr->variant == OPLUS_BATTMGR_SM8450 ||
 	       battmgr->variant == OPLUS_BATTMGR_SM8750;
+}
+
+/*
+ * Called with @battmgr->lock held. On Oplus SM8450 ("ap ctl") firmware, ADSP
+ * leaves PM8350B FCC at 0 mA and FV at 8700 mV until the host explicitly votes
+ * BATT_CHG_CTRL_LIM (uA, bounded by BATT_CHG_CTRL_LIM_MAX) and BATT_VOLT_MAX
+ * (mV).
+ */
+static void qcom_battmgr_oplus_sm8450_vote_limits(struct qcom_battmgr *battmgr)
+{
+	u32 fcc_ua = battmgr->oplus.charge_current_ua;
+	u32 fv_mv = battmgr->oplus.charge_voltage_mv;
+	int ret;
+
+	if (fv_mv) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+						    BATT_VOLT_MAX, fv_mv);
+		if (ret)
+			dev_warn(battmgr->dev,
+				 "failed to set float voltage to %u mV: %d\n",
+				 fv_mv, ret);
+		else
+			battmgr->oplus.voltage_mv = fv_mv;
+	}
+
+	if (!fcc_ua)
+		return;
+
+	if (!battmgr->charge_limit.max_ua) {
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_GET,
+						    BATT_CHG_CTRL_LIM_MAX, 0);
+		if (ret) {
+			dev_warn(battmgr->dev,
+				 "failed to read max charge current: %d\n", ret);
+			return;
+		}
+	}
+
+	if (battmgr->charge_limit.max_ua)
+		fcc_ua = min(fcc_ua, battmgr->charge_limit.max_ua);
+
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+					    BATT_CHG_CTRL_LIM, fcc_ua);
+	if (ret)
+		dev_warn(battmgr->dev,
+			 "failed to set charge current to %u uA: %d\n",
+			 fcc_ua, ret);
+	else
+		battmgr->charge_limit.applied_ua = fcc_ua;
 }
 
 /* Called with @battmgr->lock held. Enable charging unless the host holds it. */
@@ -2435,12 +2492,15 @@ static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr)
 	bool charging = !qcom_battmgr_oplus_charge_held(battmgr);
 	int ret;
 
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
-		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
-						    BATT_OPLUS_CHG_EN, charging);
-	else
+	if (battmgr->variant == OPLUS_BATTMGR_SM8450 && charging)
+		qcom_battmgr_oplus_sm8450_vote_limits(battmgr);
+
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
 						    OPLUS_CHG_EN, charging);
+	else
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+						    BATT_OPLUS_CHG_EN, charging);
 	if (!ret)
 		battmgr->oplus.charging = charging;
 
@@ -2453,23 +2513,23 @@ static int qcom_battmgr_oplus_set_charging(struct qcom_battmgr *battmgr)
  */
 static int qcom_battmgr_oplus_set_input_limit(struct qcom_battmgr *battmgr, u32 limit_ua)
 {
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
-		return qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
-						     USB_INPUT_CURR_LIMIT, limit_ua);
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+		return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+						     OPLUS_USB_INPUT_CURRENT_LIMIT, limit_ua);
 
-	return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
-					     OPLUS_USB_INPUT_CURRENT_LIMIT, limit_ua);
+	return qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+					     USB_INPUT_CURR_LIMIT, limit_ua);
 }
 
 /* Called with @battmgr->lock held. */
 static int qcom_battmgr_oplus_set_pdo(struct qcom_battmgr *battmgr, u32 mv)
 {
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
-		return qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
-						     BATT_OPLUS_SET_PDO, mv);
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+		return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
+						     OPLUS_SET_PDO, mv);
 
-	return qcom_battmgr_request_property(battmgr, BATTMGR_OPLUS_PROPERTY_SET,
-					     OPLUS_SET_PDO, mv);
+	return qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+					     BATT_OPLUS_SET_PDO, mv);
 }
 
 /* Called with @battmgr->lock held. The firmware's own charger type number. */
@@ -2477,7 +2537,7 @@ static int qcom_battmgr_oplus_charger_type(struct qcom_battmgr *battmgr, u32 *ty
 {
 	int ret;
 
-	if (battmgr->variant != OPLUS_BATTMGR_SM8750)
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
 		return qcom_battmgr_oplus_get(battmgr, OPLUS_USB_TYPE, type);
 
 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_ADAP_TYPE, 0);
@@ -2490,13 +2550,15 @@ static int qcom_battmgr_oplus_charger_type(struct qcom_battmgr *battmgr, u32 *ty
 /* Called with @battmgr->lock held. */
 static int qcom_battmgr_oplus_vbus_collapsed(struct qcom_battmgr *battmgr, u32 *collapsed)
 {
+	u32 prop;
 	int ret;
 
-	if (battmgr->variant != OPLUS_BATTMGR_SM8750)
+	if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
 		return qcom_battmgr_oplus_get(battmgr, OPLUS_USB_VBUS_COLLAPSE_STATUS, collapsed);
 
-	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
-					    USB_VBUS_COLLAPSE_STATUS, 0);
+	prop = battmgr->variant == OPLUS_BATTMGR_SM8450 ?
+	       USB_SM8450_VBUS_COLLAPSE_STATUS : USB_VBUS_COLLAPSE_STATUS;
+	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, prop, 0);
 	if (!ret)
 		*collapsed = battmgr->oplus.value;
 
@@ -2524,7 +2586,8 @@ static int qcom_battmgr_usb_sm8350_update(struct qcom_battmgr *battmgr,
 
 	prop = sm8350_usb_prop_map[psp];
 	/* Oplus firmware reports the actual cable classification separately. */
-	if ((battmgr->variant == OPLUS_BATTMGR_SM8550 ||
+	if ((battmgr->variant == OPLUS_BATTMGR_SM8450 ||
+	     battmgr->variant == OPLUS_BATTMGR_SM8550 ||
 	     battmgr->variant == OPLUS_BATTMGR_SM8750) &&
 	    psp == POWER_SUPPLY_PROP_USB_TYPE)
 		prop = USB_ADAP_TYPE;
@@ -2606,6 +2669,7 @@ static int qcom_battmgr_usb_is_writeable(struct power_supply *psy,
 	struct qcom_battmgr *battmgr = power_supply_get_drvdata(psy);
 
 	return (battmgr->variant == QCOM_BATTMGR_SM8550 ||
+		battmgr->variant == OPLUS_BATTMGR_SM8450 ||
 		battmgr->variant == OPLUS_BATTMGR_SM8550 ||
 		battmgr->variant == OPLUS_BATTMGR_SM8750 ||
 		battmgr->variant == OPLUS_BATTMGR_KAANAPALI) &&
@@ -2942,11 +3006,13 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		}
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
 		switch (notification) {
-		case NOTIF_OPLUS_OTG_ENABLE:
-		case NOTIF_OPLUS_OTG_DISABLE:
 		case NOTIF_OPLUS_PLUGIN_IRQ:
 		case NOTIF_OPLUS_APSD_DONE:
 		case NOTIF_OPLUS_PD_SOURCECAP_DONE:
+			schedule_work(&battmgr->oplus_charging_work);
+			fallthrough;
+		case NOTIF_OPLUS_OTG_ENABLE:
+		case NOTIF_OPLUS_OTG_DISABLE:
 		case NOTIF_OPLUS_TYPEC_STATE_CHANGE:
 		case NOTIF_OPLUS_USB_STATE:
 		case NOTIF_OPLUS_POWER_ROLE_STATUS:
@@ -3427,6 +3493,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
 			battmgr->usb.usb_type = qcom_battmgr_oplus_usb_type(battmgr->oplus.value);
 			break;
+		case USB_SM8450_VBUS_COLLAPSE_STATUS:
 		case USB_VBUS_COLLAPSE_STATUS:
 		case USB_CID_STATUS:
 			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
@@ -4069,6 +4136,8 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		/* A restarted firmware dropped the host's suspend votes. */
 		battmgr->oplus.input_suspended = false;
 		battmgr->oplus.input_cut = false;
+		if (battmgr->variant == OPLUS_BATTMGR_SM8450)
+			battmgr->charge_limit.max_ua = 0;
 
 		/*
 		 * A charger plugged in before the service came up sent its
@@ -5341,7 +5410,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			psy_desc = &oplus_sm8750_bat_psy_desc;
 		else if (battmgr->variant == QCOM_BATTMGR_SM8550)
 			psy_desc = &qcom_sm8550_bat_psy_desc;
-		else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI)
+		else if (battmgr->variant == OPLUS_BATTMGR_KAANAPALI ||
+			 battmgr->variant == OPLUS_BATTMGR_SM8450)
 			psy_desc = &oplus_kaanapali_bat_psy_desc;
 		else if (battmgr->variant == OPLUS_BATTMGR_SM8550)
 			psy_desc = &sm8550_bat_psy_desc;
@@ -5356,9 +5426,17 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 			if (battmgr->oplus.series_cells) {
 				struct power_supply_battery_info *info;
 
-				if (!power_supply_get_battery_info(battmgr->bat_psy, &info) &&
-				    info->charge_full_design_uah > 0)
-					battmgr->design_uah = info->charge_full_design_uah;
+				if (!power_supply_get_battery_info(battmgr->bat_psy, &info)) {
+					if (info->charge_full_design_uah > 0)
+						battmgr->design_uah =
+							info->charge_full_design_uah;
+					if (info->constant_charge_current_max_ua > 0)
+						battmgr->oplus.charge_current_ua =
+							info->constant_charge_current_max_ua;
+					if (info->constant_charge_voltage_max_uv > 0)
+						battmgr->oplus.charge_voltage_mv =
+							info->constant_charge_voltage_max_uv / 1000;
+				}
 			}
 			psy_desc = &sm8350_usb_psy_desc;
 		} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
