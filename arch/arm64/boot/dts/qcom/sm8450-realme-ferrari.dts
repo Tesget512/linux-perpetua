@@ -49,13 +49,10 @@
 		ranges;
 
 		/*
-		 * clk_ignore_unused, pd_ignore_unused: keep bootloader splash
-		 * clocks/power domains alive until DRM takeover and keep
-		 * interconnect/clock floors intact for remoteproc_cdsp boot.
 		 * bootconfig: carry androidboot.* properties (slot_suffix,
 		 * serialno, bootdevice) passed by ABL from vendor_boot.
 		 */
-		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M clk_ignore_unused pd_ignore_unused bootconfig mem_sleep_default=s2idle";
+		bootargs = "rdinit=/init console=tty0 panic=0 loglevel=7 log_buf_len=2M bootconfig mem_sleep_default=s2idle";
 
 		/*
 		 * Captured live /sys/firmware/fdt from RMX3301 (project 21631):
