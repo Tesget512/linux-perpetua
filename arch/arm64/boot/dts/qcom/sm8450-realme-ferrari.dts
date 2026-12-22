@@ -103,6 +103,8 @@
 	battery: battery {
 		compatible = "simple-battery";
 		charge-full-design-microamp-hours = <2500000>;
+		constant-charge-current-max-microamp = <2000000>;
+		constant-charge-voltage-max-microvolt = <8900000>;
 	};
 
 	/*
@@ -264,6 +266,7 @@
 			     "qcom,pmic-glink";
 		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
+		oneplus,wall-input-limit-microamp = <2000000>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
