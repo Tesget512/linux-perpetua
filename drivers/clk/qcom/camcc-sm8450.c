@@ -2916,6 +2916,7 @@ static struct clk_alpha_pll *cam_cc_sm8450_plls[] = {
 
 static const u32 cam_cc_sm8450_critical_cbcrs[] = {
 	0x1320c, /* CAM_CC_GDSC_CLK */
+	0x13228, /* CAM_CC_SLEEP_CLK */
 };
 
 static const struct regmap_config cam_cc_sm8450_regmap_config = {
