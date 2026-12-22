@@ -396,8 +396,8 @@
 
 		audio-routing = "AMIC1", "MIC BIAS1",
 				"AMIC2", "MIC BIAS2",
-				"AMIC3", "MIC BIAS4",
-				"AMIC4", "MIC BIAS4",
+				"AMIC3", "MIC BIAS3",
+				"AMIC4", "MIC BIAS3",
 				"AMIC5", "MIC BIAS3",
 				"TX SWR_INPUT0", "ADC1_OUTPUT",
 				"TX SWR_INPUT1", "ADC2_OUTPUT",
@@ -472,6 +472,11 @@
 		qcom,micbias2-microvolt = <2700000>;
 		qcom,micbias3-microvolt = <1800000>;
 		qcom,micbias4-microvolt = <1800000>;
+		qcom,hphl-jack-type-normally-closed;
+		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
+							  426000 426000 426000 426000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <75000>;
 
 		qcom,rx-device = <&wcd_rx>;
 		qcom,tx-device = <&wcd_tx>;
