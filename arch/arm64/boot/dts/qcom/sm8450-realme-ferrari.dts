@@ -1118,6 +1118,16 @@
 			};
 		};
 
+		port@4 {
+			reg = <4>;
+
+			csiphy4_ep: endpoint {
+				clock-lanes = <4>;
+				data-lanes = <0 1 2 3>;
+				remote-endpoint = <&cam_front_ep>;
+			};
+		};
+
 		port@5 {
 			reg = <5>;
 
@@ -1255,6 +1265,43 @@
 				data-lanes = <1>;
 				link-frequencies = /bits/ 64 <336000000>;
 				remote-endpoint = <&csiphy5_ep>;
+			};
+		};
+	};
+};
+
+&cci1_i2c1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	vbus-supply = <&pm8350c_l2>;
+
+	/* Front: Sony IMX615 (cam-sensor2, CSIPHY4 4-lane D-PHY, MCLK4, reset gpio108). */
+	camera@10 {
+		compatible = "sony,imx615";
+		reg = <0x10>;
+
+		clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+		assigned-clock-rates = <19200000>;
+
+		reset-gpios = <&tlmm 108 GPIO_ACTIVE_LOW>;
+		pinctrl-0 = <&cam_front_default>;
+		pinctrl-names = "default";
+
+		avdd-supply = <&pm8010i_l7>;
+		dvdd-supply = <&pm8010i_l2>;
+		dovdd-supply = <&pm8350c_l2>;
+
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			cam_front_ep: endpoint {
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <334400000 262560000 444800000 355200000>;
+				remote-endpoint = <&csiphy4_ep>;
 			};
 		};
 	};
@@ -1754,6 +1801,22 @@
 		drive-strength = <16>;
 		output-low;
 		bias-pull-down;
+	};
+
+	cam_front_default: cam-front-default-state {
+		mclk-pins {
+			pins = "gpio104";
+			function = "cam_mclk";
+			drive-strength = <6>;
+			bias-disable;
+		};
+
+		reset-pins {
+			pins = "gpio108";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	cam_main_default: cam-main-default-state {
