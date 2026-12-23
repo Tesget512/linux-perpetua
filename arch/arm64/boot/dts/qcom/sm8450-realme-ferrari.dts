@@ -1171,7 +1171,7 @@
 		lens-focus = <&cam_main_lens>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_main_ep: endpoint {
@@ -1218,7 +1218,7 @@
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_ultrawide_ep: endpoint {
@@ -1258,7 +1258,7 @@
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_micro_ep: endpoint {
@@ -1295,7 +1295,7 @@
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 
 		orientation = <0>;
-		rotation = <270>;
+		rotation = <90>;
 
 		port {
 			cam_front_ep: endpoint {
