@@ -10,7 +10,7 @@
  * Lock ordering: fp->lock is always outer to ctx->lock.
  */
 
-#define S6E3HC3_FP_TIMEOUT_MS	3000
+#define S6E3HC3_FP_TIMEOUT_MS	5000
 #define S6E3HC3_FP_RETRY_MS	1000
 
 struct s6e3hc3_fp {

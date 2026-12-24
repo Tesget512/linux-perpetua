@@ -1117,6 +1117,8 @@ static void syna_tcm_stop(void *data)
 	cancel_delayed_work_sync(&ts->resume_work);
 }
 
+#define SYNA_TCM_MAX_OBJECTS	10
+
 static int syna_tcm_setup_input(struct syna_tcm_i2c *ts)
 {
 	struct device *dev = &ts->client->dev;
@@ -1125,7 +1127,9 @@ static int syna_tcm_setup_input(struct syna_tcm_i2c *ts)
 
 	ts->max_x = le16_to_cpu(ts->app_info.max_x);
 	ts->max_y = le16_to_cpu(ts->app_info.max_y);
-	ts->max_objects = le16_to_cpu(ts->app_info.max_objects);
+	ts->max_objects = min_t(unsigned int,
+				le16_to_cpu(ts->app_info.max_objects),
+				SYNA_TCM_MAX_OBJECTS);
 
 	if (!ts->max_x || !ts->max_y || !ts->max_objects)
 		return dev_err_probe(dev, -EINVAL,
