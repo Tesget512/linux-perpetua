@@ -86,7 +86,6 @@
 		framebuffer: framebuffer@b8000000 {
 			compatible = "simple-framebuffer";
 			reg = <0x0 0xb8000000 0x0 0x2b00000>;
-			memory-region = <&splash_mem>;
 			width = <1080>;
 			height = <2412>;
 			stride = <(1080 * 4)>;
@@ -119,6 +118,7 @@
 		charge-full-design-microamp-hours = <2500000>;
 		constant-charge-current-max-microamp = <2000000>;
 		constant-charge-voltage-max-microvolt = <8900000>;
+		voltage-min-design-microvolt = <6700000>;
 	};
 
 	/*
@@ -281,6 +281,7 @@
 		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
 		oneplus,wall-input-limit-microamp = <2000000>;
+		qcom,no-wireless-charger;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
@@ -355,6 +356,19 @@
 
 			qcom,client-id = <1>;
 			qcom,vmid = <QCOM_SCM_VMID_MSS_MSA>;
+		};
+
+		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+			compatible = "shared-dma-pool";
+			alloc-ranges = <0x0 0x0 0x0 0xffffffff>;
+			alignment = <0x0 0x400000>;
+			size = <0x0 0xc00000>;
+			/*
+			 * fastrpc hands the whole region to the ADSP when it
+			 * probes; a reusable pool would keep lending its free
+			 * pages to Linux, which then faults writing them.
+			 */
+			no-map;
 		};
 
 		splash_mem: memory@b8000000 {
@@ -1343,6 +1357,8 @@
 	touchscreen@4b {
 		compatible = "syna,s3908";
 		reg = <0x4b>;
+		panel = <&display_panel>;
+		wakeup-source;
 
 		interrupts-extended = <&tlmm 21 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&tlmm 20 GPIO_ACTIVE_LOW>;
@@ -1450,7 +1466,7 @@
 	vdda-supply = <&pm8350_l6>;
 	status = "okay";
 
-	panel@0 {
+	display_panel: panel@0 {
 		compatible = "samsung,s6e3hc3";
 		reg = <0>;
 
@@ -1555,9 +1571,13 @@
 };
 
 /*
- * Live DT qcom,flash_led@ee00 & qcom,camera-flash@0:
- * flash-source/torch-source use channels 0 and 1 (1-based <1>, <2>),
+ * Live DT qcom,flash_led@ee00 defines 4 current sinks grouped into two
+ * symmetric pairs: led_switch_0 (qcom,led-mask = <0x9>, channels <1>, <4>)
+ * and led_switch_1 (qcom,led-mask = <0x6>, channels <2>, <3>), with
  * torch max 500 mA, flash max 1500 mA, max duration 1280 ms.
+ * Split into rear flash (led-0, pair 0x9) and microscope dual-ring fill
+ * torch (led-1, pair 0x6, torch-only capped at 200 mA; pair mapping
+ * pending daytime visual confirmation).
  */
 &pm8350c_flash {
 	status = "okay";
@@ -1565,10 +1585,17 @@
 	led-0 {
 		function = LED_FUNCTION_FLASH;
 		color = <LED_COLOR_ID_WHITE>;
-		led-sources = <1>, <2>;
+		led-sources = <1>, <4>;
 		led-max-microamp = <500000>;
 		flash-max-microamp = <1500000>;
 		flash-max-timeout-us = <1280000>;
+	};
+
+	led-1 {
+		function = "microscope-torch";
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <2>, <3>;
+		led-max-microamp = <200000>;
 	};
 };
 
@@ -1752,6 +1779,13 @@
 &remoteproc_adsp {
 	firmware-name = "qcom/sm8450/ferrari/dsp/adsp.mdt";
 	status = "okay";
+
+	glink-edge {
+		fastrpc {
+			memory-region = <&adsp_rpc_remote_heap_mem>;
+			qcom,vmids = <QCOM_SCM_VMID_LPASS QCOM_SCM_VMID_ADSP_HEAP>;
+		};
+	};
 };
 
 &remoteproc_cdsp {
@@ -1782,6 +1816,8 @@
 
 /* TX SoundWire: WCD9385 TX slave (live DT wcd938x-tx-slave, 0x1170223). */
 &swr2 {
+	/* Reset the bus on resume to avoid clock stop deprepare timeouts (-110). */
+	qcom,no-clock-stop;
 	status = "okay";
 
 	wcd_tx: codec@0,3 {
@@ -2091,6 +2127,7 @@
 
 /* fsgen clock provider for LPASS RX/TX macros; no VA DMICs fitted. */
 &vamacro {
+	qcom,dmic-sample-rate = <600000>;
 	status = "okay";
 };
 

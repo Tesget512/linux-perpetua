@@ -5481,7 +5481,8 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					     "failed to register USB power supply\n");
 
 		/* A named receiver reports the wireless input, not the firmware. */
-		if (!battmgr->wls_rx) {
+		if (!battmgr->wls_rx &&
+		    !device_property_read_bool(dev, "qcom,no-wireless-charger")) {
 			battmgr->wls_psy = devm_power_supply_register(dev, &sm8350_wls_psy_desc,
 								      &psy_cfg_supply);
 			if (IS_ERR(battmgr->wls_psy))

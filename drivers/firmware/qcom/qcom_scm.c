@@ -270,7 +270,7 @@ static void qcom_scm_bw_disable(void)
 
 	guard(mutex)(&__scm->scm_bw_lock);
 	if (__scm->scm_vote_count-- == 1)
-		mod_delayed_work(system_wq, &__scm->scm_bw_work,
+		mod_delayed_work(system_dfl_wq, &__scm->scm_bw_work,
 				 msecs_to_jiffies(QCOM_SCM_BW_AUTOSUSPEND_MS));
 }
 

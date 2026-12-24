@@ -34,6 +34,8 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx;
 	unsigned long mode_flags;
+	unsigned int frame_ms = ctx->rate_hz == 90 ? 11 :
+				ctx->rate_hz == 60 ? 10 : 8;
 	u16 brightness;
 	u8 bl_cmd[3];
 
@@ -58,7 +60,7 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	/*
-	 * Stock timing@wqhd_sdc_120 qcom,mdss-dsi-hbm-off-command:
+	 * Stock timing@wqhd_sdc_{60,90,120} qcom,mdss-dsi-hbm-off-command:
 	 * restore normal dimming (WRCTRLD 0x28) and requested backlight,
 	 * restore normal emission duty via 0xbd/0x65 (0x015e), and latch.
 	 */
@@ -66,7 +68,7 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0x28);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
-	mipi_dsi_msleep(&dsi_ctx, 8);
+	mipi_dsi_msleep(&dsi_ctx, frame_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
@@ -86,6 +88,7 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	}
 
 	ctx->fp_active = false;
+	s6e3hc3_follow_rate_locked(ctx);
 	return 0;
 }
 
@@ -93,6 +96,8 @@ static int s6e3hc3_fp_on_locked(struct s6e3hc3 *ctx)
 {
 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
 	unsigned long mode_flags;
+	unsigned int frame_ms;
+	int ret;
 
 	lockdep_assert_held(&ctx->lock);
 
@@ -101,24 +106,32 @@ static int s6e3hc3_fp_on_locked(struct s6e3hc3 *ctx)
 	if (ctx->fp_active)
 		return 0; /* Repeated enable cannot extend the deadline. */
 
+	/* Leave LTPO AOD before driving HBM so 0x53/0x60/0x65 stay coherent. */
+	if (ctx->in_aod) {
+		ret = s6e3hc3_aod_exit_locked(ctx);
+		if (ret)
+			return ret;
+	}
+
+	frame_ms = ctx->rate_hz == 90 ? 11 : ctx->rate_hz == 60 ? 10 : 8;
 	ctx->fp_active = true;
 
 	mode_flags = ctx->dsi->mode_flags;
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	/*
-	 * Stock timing@wqhd_sdc_120 qcom,mdss-dsi-hbm-on-command:
+	 * Stock timing@wqhd_sdc_{60,90,120} qcom,mdss-dsi-hbm-on-command:
 	 * sync frame, enable HBM (WRCTRLD 0xe0) at peak DBV 0x0eff (3839),
 	 * switch emission duty via 0xbd/0x65 (0x00ac), and latch with 0xf7 0x0f.
 	 */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
-	mipi_dsi_msleep(&dsi_ctx, 8);
+	mipi_dsi_msleep(&dsi_ctx, frame_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
 				     0xe0);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_SET_DISPLAY_BRIGHTNESS,
 				     0x0e, 0xff);
-	mipi_dsi_msleep(&dsi_ctx, 8);
+	mipi_dsi_msleep(&dsi_ctx, frame_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x01, 0xbd);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xbd, 0x02);
