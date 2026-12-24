@@ -162,6 +162,12 @@ properties:
       The boost converter that OnePlus' Kaanapali charger firmware drives
       for the wireless charging coil while the phone transmits power.
 
+  qcom,no-wireless-charger:
+    type: boolean
+    description:
+      Indicates that the board has no wireless charging hardware, so the
+      battery manager should not register a wireless power supply.
+
   monitored-battery:
     description:
       The battery the charger firmware charges, for its design capacity.

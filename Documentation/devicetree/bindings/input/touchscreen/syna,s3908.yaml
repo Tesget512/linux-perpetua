@@ -27,6 +27,8 @@ properties:
   interrupts:
     maxItems: 1
 
+  wakeup-source: true
+
   reset-gpios:
     maxItems: 1
 
