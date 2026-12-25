@@ -7,10 +7,13 @@
  * Both sensors talk MIPI C-PHY over three trios.
  */
 
+#include <linux/bitops.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
+#include <linux/limits.h>
+#include <linux/math.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -100,6 +103,7 @@ struct imx789 {
 	struct v4l2_ctrl *exposure;
 	struct v4l2_ctrl *hflip;
 	struct v4l2_ctrl *vflip;
+	unsigned long link_freq_bitmap;
 };
 
 #define to_imx789(_sd) container_of(_sd, struct imx789, sd)
@@ -1206,8 +1210,336 @@ static const struct cci_reg_sequence imx766_mode_4096x3072_regs[] = {
 	{ CCI_REG8(0x30cb), 0x00 },
 };
 
+/* 4096x2304, 2x2 binned, 16:9, 60 fps (RMX3301 stock mode 4) */
+static const struct cci_reg_sequence imx766_mode_4096x2304_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x02 },
+	{ CCI_REG8(0x0342), 0x3d },
+	{ CCI_REG8(0x0343), 0x00 },
+	{ CCI_REG8(0x0340), 0x09 },
+	{ CCI_REG8(0x0341), 0x64 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x03 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x1f },
+	{ CCI_REG8(0x0349), 0xff },
+	{ CCI_REG8(0x034a), 0x14 },
+	{ CCI_REG8(0x034b), 0xff },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x22 },
+	{ CCI_REG8(0x0902), 0x08 },
+	{ CCI_REG8(0x3005), 0x02 },
+	{ CCI_REG8(0x3120), 0x04 },
+	{ CCI_REG8(0x3121), 0x01 },
+	{ CCI_REG8(0x3200), 0x41 },
+	{ CCI_REG8(0x3201), 0x41 },
+	{ CCI_REG8(0x32d6), 0x00 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x10 },
+	{ CCI_REG8(0x040d), 0x00 },
+	{ CCI_REG8(0x040e), 0x09 },
+	{ CCI_REG8(0x040f), 0x00 },
+	{ CCI_REG8(0x034c), 0x10 },
+	{ CCI_REG8(0x034d), 0x00 },
+	{ CCI_REG8(0x034e), 0x09 },
+	{ CCI_REG8(0x034f), 0x00 },
+	{ CCI_REG8(0x0301), 0x05 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x03 },
+	{ CCI_REG8(0x0306), 0x00 },
+	{ CCI_REG8(0x0307), 0xdc },
+	{ CCI_REG8(0x030b), 0x02 },
+	{ CCI_REG8(0x030d), 0x02 },
+	{ CCI_REG8(0x030e), 0x01 },
+	{ CCI_REG8(0x030f), 0x05 },
+	{ CCI_REG8(0x30cb), 0x00 },
+	{ CCI_REG8(0x30cc), 0x10 },
+	{ CCI_REG8(0x30cd), 0x00 },
+	{ CCI_REG8(0x30ce), 0x03 },
+	{ CCI_REG8(0x30cf), 0x00 },
+	{ CCI_REG8(0x319c), 0x01 },
+	{ CCI_REG8(0x0202), 0x09 },
+	{ CCI_REG8(0x0203), 0x34 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x313a), 0x01 },
+	{ CCI_REG8(0x313b), 0xf4 },
+	{ CCI_REG8(0x0204), 0x00 },
+	{ CCI_REG8(0x0205), 0x00 },
+	{ CCI_REG8(0x020e), 0x01 },
+	{ CCI_REG8(0x020f), 0x00 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x313c), 0x00 },
+	{ CCI_REG8(0x313d), 0x00 },
+	{ CCI_REG8(0x313e), 0x01 },
+	{ CCI_REG8(0x313f), 0x00 },
+	{ CCI_REG8(0x30b4), 0x01 },
+	{ CCI_REG8(0x3066), 0x00 },
+	{ CCI_REG8(0x3067), 0x30 },
+	{ CCI_REG8(0x3068), 0x00 },
+	{ CCI_REG8(0x3069), 0x30 },
+	{ CCI_REG8(0x33d0), 0x00 },
+	{ CCI_REG8(0x33d1), 0x00 },
+	{ CCI_REG8(0x33d4), 0x01 },
+	{ CCI_REG8(0x33dc), 0x0a },
+	{ CCI_REG8(0x33dd), 0x0a },
+	{ CCI_REG8(0x33de), 0x0a },
+	{ CCI_REG8(0x33df), 0x0a },
+	{ CCI_REG8(0x3070), 0x01 },
+	{ CCI_REG8(0x3077), 0x01 },
+	{ CCI_REG8(0x3078), 0x30 },
+	{ CCI_REG8(0x3079), 0x01 },
+	{ CCI_REG8(0x307a), 0x30 },
+	{ CCI_REG8(0x307b), 0x01 },
+	{ CCI_REG8(0x3080), 0x02 },
+	{ CCI_REG8(0x3087), 0x02 },
+	{ CCI_REG8(0x3088), 0x30 },
+	{ CCI_REG8(0x3089), 0x02 },
+	{ CCI_REG8(0x308a), 0x30 },
+	{ CCI_REG8(0x308b), 0x02 },
+	{ CCI_REG8(0x3901), 0x2b },
+	{ CCI_REG8(0x3902), 0x00 },
+	{ CCI_REG8(0x3903), 0x12 },
+	{ CCI_REG8(0x3905), 0x2b },
+	{ CCI_REG8(0x3906), 0x01 },
+	{ CCI_REG8(0x3907), 0x12 },
+	{ CCI_REG8(0x3909), 0x2b },
+	{ CCI_REG8(0x390a), 0x02 },
+	{ CCI_REG8(0x390b), 0x12 },
+	{ CCI_REG8(0x3911), 0x00 },
+};
+
+/* 1920x1088, 4x4 binned, 16:9, up to 240 fps (RMX3301 stock mode 7) */
+static const struct cci_reg_sequence imx766_mode_1920x1088_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x02 },
+	{ CCI_REG8(0x0342), 0x15 },
+	{ CCI_REG8(0x0343), 0xc0 },
+	{ CCI_REG8(0x0340), 0x08 },
+	{ CCI_REG8(0x0341), 0x80 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x03 },
+	{ CCI_REG8(0x0347), 0x80 },
+	{ CCI_REG8(0x0348), 0x1f },
+	{ CCI_REG8(0x0349), 0xff },
+	{ CCI_REG8(0x034a), 0x14 },
+	{ CCI_REG8(0x034b), 0x7f },
+	{ CCI_REG8(0x0900), 0x01 },
+	{ CCI_REG8(0x0901), 0x44 },
+	{ CCI_REG8(0x0902), 0x08 },
+	{ CCI_REG8(0x3005), 0x00 },
+	{ CCI_REG8(0x3120), 0x00 },
+	{ CCI_REG8(0x3121), 0x00 },
+	{ CCI_REG8(0x3200), 0x43 },
+	{ CCI_REG8(0x3201), 0x43 },
+	{ CCI_REG8(0x32d6), 0x00 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x40 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x07 },
+	{ CCI_REG8(0x040d), 0x80 },
+	{ CCI_REG8(0x040e), 0x04 },
+	{ CCI_REG8(0x040f), 0x40 },
+	{ CCI_REG8(0x034c), 0x07 },
+	{ CCI_REG8(0x034d), 0x80 },
+	{ CCI_REG8(0x034e), 0x04 },
+	{ CCI_REG8(0x034f), 0x40 },
+	{ CCI_REG8(0x0301), 0x05 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x03 },
+	{ CCI_REG8(0x0306), 0x01 },
+	{ CCI_REG8(0x0307), 0x1c },
+	{ CCI_REG8(0x030b), 0x01 },
+	{ CCI_REG8(0x030d), 0x02 },
+	{ CCI_REG8(0x030e), 0x00 },
+	{ CCI_REG8(0x030f), 0xe0 },
+	{ CCI_REG8(0x30cb), 0x01 },
+	{ CCI_REG8(0x30cc), 0x00 },
+	{ CCI_REG8(0x30cd), 0x00 },
+	{ CCI_REG8(0x30ce), 0x00 },
+	{ CCI_REG8(0x30cf), 0x00 },
+	{ CCI_REG8(0x319c), 0x00 },
+	{ CCI_REG8(0x0202), 0x08 },
+	{ CCI_REG8(0x0203), 0x50 },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x313a), 0x01 },
+	{ CCI_REG8(0x313b), 0xf4 },
+	{ CCI_REG8(0x0204), 0x00 },
+	{ CCI_REG8(0x0205), 0x00 },
+	{ CCI_REG8(0x020e), 0x01 },
+	{ CCI_REG8(0x020f), 0x00 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x313c), 0x00 },
+	{ CCI_REG8(0x313d), 0x00 },
+	{ CCI_REG8(0x313e), 0x01 },
+	{ CCI_REG8(0x313f), 0x00 },
+	{ CCI_REG8(0x0860), 0x01 },
+	{ CCI_REG8(0x0861), 0x2d },
+	{ CCI_REG8(0x0862), 0x01 },
+	{ CCI_REG8(0x0863), 0x2d },
+	{ CCI_REG8(0x30b4), 0x00 },
+	{ CCI_REG8(0x3066), 0x00 },
+	{ CCI_REG8(0x3067), 0x30 },
+	{ CCI_REG8(0x3068), 0x00 },
+	{ CCI_REG8(0x3069), 0x30 },
+	{ CCI_REG8(0x33d0), 0x00 },
+	{ CCI_REG8(0x33d1), 0x00 },
+	{ CCI_REG8(0x33d4), 0x01 },
+	{ CCI_REG8(0x33dc), 0x0a },
+	{ CCI_REG8(0x33dd), 0x0a },
+	{ CCI_REG8(0x33de), 0x0a },
+	{ CCI_REG8(0x33df), 0x0a },
+	{ CCI_REG8(0x3070), 0x01 },
+	{ CCI_REG8(0x3077), 0x01 },
+	{ CCI_REG8(0x3078), 0x30 },
+	{ CCI_REG8(0x3079), 0x01 },
+	{ CCI_REG8(0x307a), 0x30 },
+	{ CCI_REG8(0x307b), 0x01 },
+	{ CCI_REG8(0x3080), 0x02 },
+	{ CCI_REG8(0x3087), 0x02 },
+	{ CCI_REG8(0x3088), 0x30 },
+	{ CCI_REG8(0x3089), 0x02 },
+	{ CCI_REG8(0x308a), 0x30 },
+	{ CCI_REG8(0x308b), 0x02 },
+	{ CCI_REG8(0x3901), 0x2b },
+	{ CCI_REG8(0x3902), 0x00 },
+	{ CCI_REG8(0x3903), 0x12 },
+	{ CCI_REG8(0x3905), 0x2b },
+	{ CCI_REG8(0x3906), 0x01 },
+	{ CCI_REG8(0x3907), 0x12 },
+	{ CCI_REG8(0x3909), 0x2b },
+	{ CCI_REG8(0x390a), 0x02 },
+	{ CCI_REG8(0x390b), 0x12 },
+	{ CCI_REG8(0x3911), 0x00 },
+};
+
+/* 8192x6144, full-res 50 MP Quad-Bayer, 24 fps (RMX3301 stock mode 0) */
+static const struct cci_reg_sequence imx766_mode_8192x6144_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x02 },
+	{ CCI_REG8(0x0342), 0x2d },
+	{ CCI_REG8(0x0343), 0x20 },
+	{ CCI_REG8(0x0340), 0x18 },
+	{ CCI_REG8(0x0341), 0xaa },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x00 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x1f },
+	{ CCI_REG8(0x0349), 0xff },
+	{ CCI_REG8(0x034a), 0x17 },
+	{ CCI_REG8(0x034b), 0xff },
+	{ CCI_REG8(0x0900), 0x00 },
+	{ CCI_REG8(0x0901), 0x11 },
+	{ CCI_REG8(0x0902), 0x0a },
+	{ CCI_REG8(0x3005), 0x00 },
+	{ CCI_REG8(0x3120), 0x00 },
+	{ CCI_REG8(0x3121), 0x01 },
+	{ CCI_REG8(0x3200), 0x00 },
+	{ CCI_REG8(0x3201), 0x00 },
+	{ CCI_REG8(0x32d6), 0x01 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x20 },
+	{ CCI_REG8(0x040d), 0x00 },
+	{ CCI_REG8(0x040e), 0x18 },
+	{ CCI_REG8(0x040f), 0x00 },
+	{ CCI_REG8(0x034c), 0x20 },
+	{ CCI_REG8(0x034d), 0x00 },
+	{ CCI_REG8(0x034e), 0x18 },
+	{ CCI_REG8(0x034f), 0x00 },
+	{ CCI_REG8(0x0301), 0x05 },
+	{ CCI_REG8(0x0303), 0x04 },
+	{ CCI_REG8(0x0305), 0x03 },
+	{ CCI_REG8(0x0306), 0x01 },
+	{ CCI_REG8(0x0307), 0x56 },
+	{ CCI_REG8(0x030b), 0x01 },
+	{ CCI_REG8(0x030d), 0x02 },
+	{ CCI_REG8(0x030e), 0x01 },
+	{ CCI_REG8(0x030f), 0x08 },
+	{ CCI_REG8(0x30cb), 0x00 },
+	{ CCI_REG8(0x30cc), 0x10 },
+	{ CCI_REG8(0x30cd), 0x00 },
+	{ CCI_REG8(0x30ce), 0x03 },
+	{ CCI_REG8(0x30cf), 0x00 },
+	{ CCI_REG8(0x319c), 0x00 },
+	{ CCI_REG8(0x0202), 0x18 },
+	{ CCI_REG8(0x0203), 0x7a },
+	{ CCI_REG8(0x0224), 0x01 },
+	{ CCI_REG8(0x0225), 0xf4 },
+	{ CCI_REG8(0x313a), 0x01 },
+	{ CCI_REG8(0x313b), 0xf4 },
+	{ CCI_REG8(0x0204), 0x00 },
+	{ CCI_REG8(0x0205), 0x00 },
+	{ CCI_REG8(0x020e), 0x01 },
+	{ CCI_REG8(0x020f), 0x00 },
+	{ CCI_REG8(0x0216), 0x00 },
+	{ CCI_REG8(0x0217), 0x00 },
+	{ CCI_REG8(0x0218), 0x01 },
+	{ CCI_REG8(0x0219), 0x00 },
+	{ CCI_REG8(0x313c), 0x00 },
+	{ CCI_REG8(0x313d), 0x00 },
+	{ CCI_REG8(0x313e), 0x01 },
+	{ CCI_REG8(0x313f), 0x00 },
+	{ CCI_REG8(0x30b4), 0x01 },
+	{ CCI_REG8(0x3066), 0x00 },
+	{ CCI_REG8(0x3067), 0x30 },
+	{ CCI_REG8(0x3068), 0x00 },
+	{ CCI_REG8(0x3069), 0x30 },
+	{ CCI_REG8(0x33d0), 0x00 },
+	{ CCI_REG8(0x33d1), 0x00 },
+	{ CCI_REG8(0x33d4), 0x01 },
+	{ CCI_REG8(0x33dc), 0x0a },
+	{ CCI_REG8(0x33dd), 0x0a },
+	{ CCI_REG8(0x33de), 0x0a },
+	{ CCI_REG8(0x33df), 0x0a },
+	{ CCI_REG8(0x3070), 0x01 },
+	{ CCI_REG8(0x3077), 0x01 },
+	{ CCI_REG8(0x3078), 0x30 },
+	{ CCI_REG8(0x3079), 0x01 },
+	{ CCI_REG8(0x307a), 0x30 },
+	{ CCI_REG8(0x307b), 0x01 },
+	{ CCI_REG8(0x3080), 0x02 },
+	{ CCI_REG8(0x3087), 0x02 },
+	{ CCI_REG8(0x3088), 0x30 },
+	{ CCI_REG8(0x3089), 0x02 },
+	{ CCI_REG8(0x308a), 0x30 },
+	{ CCI_REG8(0x308b), 0x02 },
+	{ CCI_REG8(0x3901), 0x2b },
+	{ CCI_REG8(0x3902), 0x00 },
+	{ CCI_REG8(0x3903), 0x12 },
+	{ CCI_REG8(0x3905), 0x2b },
+	{ CCI_REG8(0x3906), 0x01 },
+	{ CCI_REG8(0x3907), 0x12 },
+	{ CCI_REG8(0x3909), 0x2b },
+	{ CCI_REG8(0x390a), 0x02 },
+	{ CCI_REG8(0x390b), 0x12 },
+	{ CCI_REG8(0x3911), 0x00 },
+};
+
 static const s64 imx766_link_freqs[] = {
 	537600000,	/* 19.2 MHz / 2 * 224 / 2 = 1075.2 Msps */
+	626400000,	/* 19.2 MHz / 2 * 261 / 2 = 1252.8 Msps */
+	1075200000,	/* 19.2 MHz / 2 * 224 / 1 = 2150.4 Msps */
+	1267200000,	/* 19.2 MHz / 2 * 264 / 1 = 2534.4 Msps */
 };
 
 static const struct imx789_mode imx766_modes[] = {
@@ -1227,6 +1559,57 @@ static const struct imx789_mode imx766_modes[] = {
 		.link_freq_index = 0,
 		.regs = imx766_mode_4096x3072_regs,
 		.num_regs = ARRAY_SIZE(imx766_mode_4096x3072_regs),
+	},
+	{
+		.width = 4096,
+		.height = 2304,
+		.fll = 2404,
+		.llp = 15616,
+		.crop = {
+			.left = 0,
+			.top = 768,
+			.width = 8192,
+			.height = 4608,
+		},
+		/* VT PLL: 19.2 MHz / 3 * 220 / 5, eight pixels per clock */
+		.pixel_rate = 2252800000,
+		.link_freq_index = 1,
+		.regs = imx766_mode_4096x2304_regs,
+		.num_regs = ARRAY_SIZE(imx766_mode_4096x2304_regs),
+	},
+	{
+		.width = 1920,
+		.height = 1088,
+		.fll = 2176,
+		.llp = 5568,
+		.crop = {
+			.left = 256,
+			.top = 896,
+			.width = 7680,
+			.height = 4352,
+		},
+		/* VT PLL: 19.2 MHz / 3 * 284 / 5, eight pixels per clock */
+		.pixel_rate = 2908160000,
+		.link_freq_index = 2,
+		.regs = imx766_mode_1920x1088_regs,
+		.num_regs = ARRAY_SIZE(imx766_mode_1920x1088_regs),
+	},
+	{
+		.width = 8192,
+		.height = 6144,
+		.fll = 6314,
+		.llp = 11552,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 8192,
+			.height = 6144,
+		},
+		/* VT PLL: 19.2 MHz / 3 * 342 / 5, four pixels per clock */
+		.pixel_rate = 1751040000,
+		.link_freq_index = 3,
+		.regs = imx766_mode_8192x6144_regs,
+		.num_regs = ARRAY_SIZE(imx766_mode_8192x6144_regs),
 	},
 };
 
@@ -1342,22 +1725,75 @@ static int imx789_enum_mbus_code(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static bool imx789_mode_allowed(const struct imx789 *sensor,
+				const struct imx789_mode *mode)
+{
+	return test_bit(mode->link_freq_index, &sensor->link_freq_bitmap);
+}
+
+static const struct imx789_mode *imx789_default_mode(const struct imx789 *sensor)
+{
+	const struct imx789_chip *chip = sensor->chip;
+	unsigned int i;
+
+	for (i = 0; i < chip->num_modes; i++) {
+		if (imx789_mode_allowed(sensor, &chip->modes[i]))
+			return &chip->modes[i];
+	}
+
+	return &chip->modes[0];
+}
+
+static const struct imx789_mode *imx789_find_mode(const struct imx789 *sensor,
+						  u32 width, u32 height)
+{
+	const struct imx789_chip *chip = sensor->chip;
+	const struct imx789_mode *best = imx789_default_mode(sensor);
+	u32 best_err = U32_MAX;
+	unsigned int i;
+
+	for (i = 0; i < chip->num_modes; i++) {
+		const struct imx789_mode *m = &chip->modes[i];
+		u32 err;
+
+		if (!imx789_mode_allowed(sensor, m))
+			continue;
+
+		err = abs_diff(m->width, width) + abs_diff(m->height, height);
+		if (err < best_err) {
+			best_err = err;
+			best = m;
+		}
+	}
+
+	return best;
+}
+
 static int imx789_enum_frame_size(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_state *state,
 				  struct v4l2_subdev_frame_size_enum *fse)
 {
-	const struct imx789_chip *chip = to_imx789(sd)->chip;
+	struct imx789 *sensor = to_imx789(sd);
+	const struct imx789_chip *chip = sensor->chip;
+	unsigned int i, idx = 0;
 
-	if (fse->index >= chip->num_modes ||
-	    fse->code != imx789_code(to_imx789(sd)))
+	if (fse->code != imx789_code(sensor))
 		return -EINVAL;
 
-	fse->min_width = chip->modes[fse->index].width;
-	fse->max_width = fse->min_width;
-	fse->min_height = chip->modes[fse->index].height;
-	fse->max_height = fse->min_height;
+	for (i = 0; i < chip->num_modes; i++) {
+		if (!imx789_mode_allowed(sensor, &chip->modes[i]))
+			continue;
 
-	return 0;
+		if (idx++ == fse->index) {
+			fse->min_width = chip->modes[i].width;
+			fse->max_width = fse->min_width;
+			fse->min_height = chip->modes[i].height;
+			fse->max_height = fse->min_height;
+			return 0;
+		}
+	}
+
+	return -EINVAL;
 }
 
 static int imx789_set_pad_format(struct v4l2_subdev *sd,
@@ -1366,11 +1802,10 @@ static int imx789_set_pad_format(struct v4l2_subdev *sd,
 {
 	struct imx789 *sensor = to_imx789(sd);
 	const struct imx789_mode *mode;
+	s64 exposure_max;
 	int ret;
 
-	mode = v4l2_find_nearest_size(sensor->chip->modes, sensor->chip->num_modes,
-				      width, height, fmt->format.width,
-				      fmt->format.height);
+	mode = imx789_find_mode(sensor, fmt->format.width, fmt->format.height);
 
 	fmt->format.code = imx789_code(sensor);
 	fmt->format.width = mode->width;
@@ -1404,6 +1839,15 @@ static int imx789_set_pad_format(struct v4l2_subdev *sd,
 	if (ret)
 		return ret;
 
+	exposure_max = mode->fll - IMX789_EXPOSURE_MARGIN;
+	ret = __v4l2_ctrl_modify_range(sensor->exposure,
+				       sensor->exposure->minimum, exposure_max,
+				       sensor->exposure->step,
+				       min(sensor->exposure->default_value,
+					   exposure_max));
+	if (ret)
+		return ret;
+
 	return __v4l2_ctrl_modify_range(sensor->hblank,
 					mode->llp - mode->width,
 					mode->llp - mode->width, 1,
@@ -1434,7 +1878,7 @@ static int imx789_get_selection(struct v4l2_subdev *sd,
 static int imx789_init_state(struct v4l2_subdev *sd,
 			     struct v4l2_subdev_state *state)
 {
-	const struct imx789_mode *mode = &to_imx789(sd)->chip->modes[0];
+	const struct imx789_mode *mode = imx789_default_mode(to_imx789(sd));
 	struct v4l2_subdev_format fmt = {
 		.which = V4L2_SUBDEV_FORMAT_TRY,
 		.format = {
@@ -1460,8 +1904,7 @@ static int imx789_enable_streams(struct v4l2_subdev *sd,
 		return ret;
 
 	fmt = v4l2_subdev_state_get_format(state, 0);
-	mode = v4l2_find_nearest_size(sensor->chip->modes, sensor->chip->num_modes,
-				      width, height, fmt->width, fmt->height);
+	mode = imx789_find_mode(sensor, fmt->width, fmt->height);
 
 	ret = cci_multi_reg_write(sensor->regmap, sensor->chip->init_regs,
 				  sensor->chip->num_init_regs, NULL);
@@ -1580,7 +2023,7 @@ static int imx789_power_off(struct device *dev)
 
 static int imx789_init_controls(struct imx789 *sensor)
 {
-	const struct imx789_mode *mode = &sensor->chip->modes[0];
+	const struct imx789_mode *mode = imx789_default_mode(sensor);
 	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *hdl = &sensor->ctrls;
 	int ret;
@@ -1591,7 +2034,7 @@ static int imx789_init_controls(struct imx789 *sensor)
 
 	v4l2_ctrl_handler_init(hdl, 12);
 
-	sensor->link_freq = v4l2_ctrl_new_int_menu(hdl, &imx789_ctrl_ops,
+	sensor->link_freq = v4l2_ctrl_new_int_menu(hdl, NULL,
 						   V4L2_CID_LINK_FREQ,
 						   sensor->chip->num_link_freqs - 1,
 						   mode->link_freq_index,
@@ -1599,7 +2042,7 @@ static int imx789_init_controls(struct imx789 *sensor)
 	if (sensor->link_freq)
 		sensor->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	sensor->pixel_rate = v4l2_ctrl_new_std(hdl, &imx789_ctrl_ops,
+	sensor->pixel_rate = v4l2_ctrl_new_std(hdl, NULL,
 					       V4L2_CID_PIXEL_RATE,
 					       mode->pixel_rate,
 					       mode->pixel_rate, 1,
@@ -1611,7 +2054,7 @@ static int imx789_init_controls(struct imx789 *sensor)
 					   IMX789_FLL_MAX - mode->height, 1,
 					   mode->fll - mode->height);
 
-	sensor->hblank = v4l2_ctrl_new_std(hdl, &imx789_ctrl_ops,
+	sensor->hblank = v4l2_ctrl_new_std(hdl, NULL,
 					   V4L2_CID_HBLANK,
 					   mode->llp - mode->width,
 					   mode->llp - mode->width, 1,
@@ -1689,6 +2132,8 @@ static int imx789_parse_endpoint(struct imx789 *sensor)
 				       ep.nr_of_link_frequencies,
 				       sensor->chip->link_freqs,
 				       sensor->chip->num_link_freqs, &bitmap);
+	if (!ret)
+		sensor->link_freq_bitmap = bitmap;
 out:
 	v4l2_fwnode_endpoint_free(&ep);
 

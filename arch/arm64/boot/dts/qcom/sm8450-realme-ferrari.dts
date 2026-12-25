@@ -1281,13 +1281,18 @@
 			cam_main_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				data-lanes = <0 1 2>;
-				link-frequencies = /bits/ 64 <537600000>;
+				link-frequencies = /bits/ 64 <537600000 626400000 1075200000 1267200000>;
 				remote-endpoint = <&csiphy1_ep>;
 			};
 		};
 	};
 
-	/* Main camera autofocus VCM: AK7377 (actuator0, cam_vaf=pm8010i_l6). */
+	/*
+	 * Main camera autofocus VCM: AK7377 (actuator0, cam_vaf=pm8010i_l6,
+	 * 10-bit DAC 0..1023). Note: the ROHM BU63169 OIS on RMX3301 runs
+	 * under Qualcomm SSC/SLPI (OisType=3, ois_ssc / sns_ois_system using
+	 * BMI260 gyro and pm8350c_l9 2.8 V) with no AP-side firmware blobs.
+	 */
 	cam_main_lens: camera-lens@c {
 		compatible = "asahi-kasei,ak7377";
 		reg = <0x0c>;
