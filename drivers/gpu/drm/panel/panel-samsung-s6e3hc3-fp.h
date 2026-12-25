@@ -66,9 +66,14 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	 * (0x015e), and latch.
 	 */
 	dsi_ctx = (struct mipi_dsi_multi_context) { .dsi = ctx->dsi };
-	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-				     brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX ?
-				     0xe0 : 0x28);
+	if (brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX)
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     0xe0);
+	else
+		mipi_dsi_dcs_write_seq_multi(&dsi_ctx,
+					     MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					     0x28);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 	mipi_dsi_msleep(&dsi_ctx, frame_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
