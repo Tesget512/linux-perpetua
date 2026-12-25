@@ -2757,8 +2757,40 @@ static const struct imx789_mode *imx789_find_mode_crop(const struct imx789 *sens
 			    abs_diff(m->height, height)) << 20;
 		if (crop) {
 			err += abs_diff(m->crop.width, crop->width) +
-			       abs_diff(m->crop.height, crop->height);
+			       abs_diff(m->crop.height, crop->height) +
+			       abs_diff(m->crop.left, crop->left) +
+			       abs_diff(m->crop.top, crop->top);
 		}
+		if (err < best_err) {
+			best_err = err;
+			best = m;
+		}
+	}
+
+	return best;
+}
+
+static const struct imx789_mode *
+imx789_find_mode_by_crop(const struct imx789 *sensor,
+			 const struct v4l2_rect *crop, u32 width, u32 height)
+{
+	const struct imx789_chip *chip = sensor->chip;
+	const struct imx789_mode *best = imx789_default_mode(sensor);
+	u64 best_err = U64_MAX;
+	unsigned int i;
+
+	for (i = 0; i < chip->num_modes; i++) {
+		const struct imx789_mode *m = &chip->modes[i];
+		u64 err;
+
+		if (!imx789_mode_allowed(sensor, m))
+			continue;
+
+		err = (u64)(abs_diff(m->crop.width, crop->width) +
+			    abs_diff(m->crop.height, crop->height) +
+			    abs_diff(m->crop.left, crop->left) +
+			    abs_diff(m->crop.top, crop->top)) << 20;
+		err += abs_diff(m->width, width) + abs_diff(m->height, height);
 		if (err < best_err) {
 			best_err = err;
 			best = m;
@@ -2866,9 +2898,16 @@ static int imx789_set_pad_format(struct v4l2_subdev *sd,
 				 struct v4l2_subdev_format *fmt)
 {
 	struct imx789 *sensor = to_imx789(sd);
+	const struct v4l2_rect *crop =
+		v4l2_subdev_state_get_crop(state, fmt->pad);
 	const struct imx789_mode *mode;
 
-	mode = imx789_find_mode(sensor, fmt->format.width, fmt->format.height);
+	if (crop->width && crop->height)
+		mode = imx789_find_mode_crop(sensor, fmt->format.width,
+					     fmt->format.height, crop);
+	else
+		mode = imx789_find_mode(sensor, fmt->format.width,
+					fmt->format.height);
 
 	fmt->format.code = imx789_code(sensor);
 	fmt->format.width = mode->width;
@@ -2890,16 +2929,24 @@ static int imx789_set_selection(struct v4l2_subdev *sd,
 				struct v4l2_subdev_selection *sel)
 {
 	struct imx789 *sensor = to_imx789(sd);
-	const struct v4l2_mbus_framefmt *fmt;
+	struct v4l2_mbus_framefmt *fmt;
 	const struct imx789_mode *mode;
+	struct v4l2_rect req;
 
 	if (sel->target != V4L2_SEL_TGT_CROP)
 		return -EINVAL;
 
+	req.left = clamp_t(s32, sel->r.left, 0, sensor->chip->native_width);
+	req.top = clamp_t(s32, sel->r.top, 0, sensor->chip->native_height);
+	req.width = min(sel->r.width, sensor->chip->native_width);
+	req.height = min(sel->r.height, sensor->chip->native_height);
+
 	fmt = v4l2_subdev_state_get_format(state, sel->pad);
-	mode = imx789_find_mode_crop(sensor, fmt->width, fmt->height, &sel->r);
+	mode = imx789_find_mode_by_crop(sensor, &req, fmt->width, fmt->height);
 	sel->r = mode->crop;
 	*v4l2_subdev_state_get_crop(state, sel->pad) = mode->crop;
+	fmt->width = mode->width;
+	fmt->height = mode->height;
 
 	if (sel->which == V4L2_SUBDEV_FORMAT_TRY)
 		return 0;
@@ -2939,6 +2986,8 @@ static int imx789_init_state(struct v4l2_subdev *sd,
 			.height = mode->height,
 		},
 	};
+
+	*v4l2_subdev_state_get_crop(state, 0) = mode->crop;
 
 	return imx789_set_pad_format(sd, state, &fmt);
 }

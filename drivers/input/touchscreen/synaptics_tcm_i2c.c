@@ -1425,6 +1425,7 @@ static int syna_tcm_setup_input(struct syna_tcm_i2c *ts)
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
 	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
 	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
 	touchscreen_parse_properties(input, true, &ts->prop);
 
 	error = input_mt_init_slots(input, ts->max_objects,
