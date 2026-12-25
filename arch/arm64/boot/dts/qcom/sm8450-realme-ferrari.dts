@@ -1805,6 +1805,8 @@
 
 /* RX SoundWire: WCD9385 RX slave (live DT wcd938x-rx-slave, 0x1170224). */
 &swr1 {
+	/* Reset the bus on resume to avoid clock stop deprepare timeouts (-110). */
+	qcom,no-clock-stop;
 	status = "okay";
 
 	wcd_rx: codec@0,4 {
