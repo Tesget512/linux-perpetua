@@ -15,9 +15,12 @@
 #include <linux/limits.h>
 #include <linux/math.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
+#include <linux/slab.h>
 #include <media/v4l2-cci.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-fwnode.h>
@@ -49,6 +52,10 @@
 
 #define IMX789_REG_ORIENTATION		CCI_REG8(0x0101)
 
+/* Quad sensitivity correction table loaded from EEPROM for 50 MP remosaic */
+#define IMX766_REG_QSC			CCI_REG8(0xc800)
+#define IMX766_QSC_SIZE			3072
+
 #define IMX789_EXT_CLK			19200000
 
 static const char * const imx789_supply_names[] = {
@@ -66,6 +73,7 @@ struct imx789_mode {
 	struct v4l2_rect crop;
 	unsigned int link_freq_index;
 	u64 pixel_rate;
+	bool remosaic;
 	const struct cci_reg_sequence *regs;
 	unsigned int num_regs;
 };
@@ -104,6 +112,7 @@ struct imx789 {
 	struct v4l2_ctrl *hflip;
 	struct v4l2_ctrl *vflip;
 	unsigned long link_freq_bitmap;
+	u8 *qsc;
 };
 
 #define to_imx789(_sd) container_of(_sd, struct imx789, sd)
@@ -1364,18 +1373,39 @@ static const struct cci_reg_sequence imx766_mode_1920x1088_regs[] = {
 	{ CCI_REG8(0x030d), 0x02 },
 	{ CCI_REG8(0x030e), 0x00 },
 	{ CCI_REG8(0x030f), 0xe0 },
-	{ CCI_REG8(0x30cb), 0x01 },
-	{ CCI_REG8(0x30cc), 0x00 },
+	{ CCI_REG8(0x30cb), 0x00 },
+	{ CCI_REG8(0x30cc), 0x10 },
 	{ CCI_REG8(0x30cd), 0x00 },
-	{ CCI_REG8(0x30ce), 0x00 },
+	{ CCI_REG8(0x30ce), 0x03 },
 	{ CCI_REG8(0x30cf), 0x00 },
 	{ CCI_REG8(0x319c), 0x00 },
+	{ CCI_REG8(0x3800), 0x00 },
+	{ CCI_REG8(0x3801), 0x00 },
+	{ CCI_REG8(0x3802), 0x04 },
+	{ CCI_REG8(0x3847), 0x03 },
+	{ CCI_REG8(0x38b0), 0x00 },
+	{ CCI_REG8(0x38b1), 0x00 },
+	{ CCI_REG8(0x38b2), 0x00 },
+	{ CCI_REG8(0x38b3), 0x00 },
+	{ CCI_REG8(0x38c4), 0x00 },
+	{ CCI_REG8(0x38c5), 0x00 },
+	{ CCI_REG8(0x38e0), 0x00 },
+	{ CCI_REG8(0x38e1), 0x00 },
+	{ CCI_REG8(0x8be4), 0x00 },
+	{ CCI_REG8(0x8be5), 0x00 },
+	{ CCI_REG8(0x3890), 0x00 },
+	{ CCI_REG8(0x3891), 0x00 },
+	{ CCI_REG8(0x3894), 0x00 },
+	{ CCI_REG8(0x3895), 0x00 },
 	{ CCI_REG8(0x0202), 0x08 },
 	{ CCI_REG8(0x0203), 0x50 },
 	{ CCI_REG8(0x0224), 0x01 },
 	{ CCI_REG8(0x0225), 0xf4 },
 	{ CCI_REG8(0x313a), 0x01 },
 	{ CCI_REG8(0x313b), 0xf4 },
+	{ CCI_REG8(0x3803), 0x00 },
+	{ CCI_REG8(0x3804), 0x17 },
+	{ CCI_REG8(0x3805), 0xc0 },
 	{ CCI_REG8(0x0204), 0x00 },
 	{ CCI_REG8(0x0205), 0x00 },
 	{ CCI_REG8(0x020e), 0x01 },
@@ -1426,6 +1456,8 @@ static const struct cci_reg_sequence imx766_mode_1920x1088_regs[] = {
 	{ CCI_REG8(0x390a), 0x02 },
 	{ CCI_REG8(0x390b), 0x12 },
 	{ CCI_REG8(0x3911), 0x00 },
+	{ CCI_REG8(0x0110), 0x00 },
+	{ CCI_REG8(0xec12), 0x00 },
 };
 
 /* 8192x6144, full-res 50 MP Quad-Bayer, 24 fps (RMX3301 stock mode 0) */
@@ -1481,12 +1513,33 @@ static const struct cci_reg_sequence imx766_mode_8192x6144_regs[] = {
 	{ CCI_REG8(0x30ce), 0x03 },
 	{ CCI_REG8(0x30cf), 0x00 },
 	{ CCI_REG8(0x319c), 0x00 },
+	{ CCI_REG8(0x3800), 0x00 },
+	{ CCI_REG8(0x3801), 0x00 },
+	{ CCI_REG8(0x3802), 0x04 },
+	{ CCI_REG8(0x3847), 0x00 },
+	{ CCI_REG8(0x38b0), 0x00 },
+	{ CCI_REG8(0x38b1), 0x00 },
+	{ CCI_REG8(0x38b2), 0x00 },
+	{ CCI_REG8(0x38b3), 0x00 },
+	{ CCI_REG8(0x38c4), 0x02 },
+	{ CCI_REG8(0x38c5), 0x26 },
+	{ CCI_REG8(0x38e0), 0x00 },
+	{ CCI_REG8(0x38e1), 0x00 },
+	{ CCI_REG8(0x8be4), 0x00 },
+	{ CCI_REG8(0x8be5), 0x00 },
+	{ CCI_REG8(0x3890), 0x00 },
+	{ CCI_REG8(0x3891), 0x00 },
+	{ CCI_REG8(0x3894), 0x00 },
+	{ CCI_REG8(0x3895), 0x00 },
 	{ CCI_REG8(0x0202), 0x18 },
 	{ CCI_REG8(0x0203), 0x7a },
 	{ CCI_REG8(0x0224), 0x01 },
 	{ CCI_REG8(0x0225), 0xf4 },
 	{ CCI_REG8(0x313a), 0x01 },
 	{ CCI_REG8(0x313b), 0xf4 },
+	{ CCI_REG8(0x3803), 0x01 },
+	{ CCI_REG8(0x3804), 0x16 },
+	{ CCI_REG8(0x3805), 0xb0 },
 	{ CCI_REG8(0x0204), 0x00 },
 	{ CCI_REG8(0x0205), 0x00 },
 	{ CCI_REG8(0x020e), 0x01 },
@@ -1533,6 +1586,8 @@ static const struct cci_reg_sequence imx766_mode_8192x6144_regs[] = {
 	{ CCI_REG8(0x390a), 0x02 },
 	{ CCI_REG8(0x390b), 0x12 },
 	{ CCI_REG8(0x3911), 0x00 },
+	{ CCI_REG8(0x0110), 0x00 },
+	{ CCI_REG8(0xec12), 0x01 },
 };
 
 static const s64 imx766_link_freqs[] = {
@@ -1608,6 +1663,7 @@ static const struct imx789_mode imx766_modes[] = {
 		/* VT PLL: 19.2 MHz / 3 * 342 / 5, four pixels per clock */
 		.pixel_rate = 1751040000,
 		.link_freq_index = 3,
+		.remosaic = true,
 		.regs = imx766_mode_8192x6144_regs,
 		.num_regs = ARRAY_SIZE(imx766_mode_8192x6144_regs),
 	},
@@ -1911,6 +1967,14 @@ static int imx789_enable_streams(struct v4l2_subdev *sd,
 	if (ret)
 		goto err_put;
 
+	if (mode->remosaic && sensor->qsc) {
+		ret = regmap_bulk_write(sensor->regmap,
+					CCI_REG_ADDR(IMX766_REG_QSC),
+					sensor->qsc, IMX766_QSC_SIZE);
+		if (ret)
+			goto err_put;
+	}
+
 	ret = cci_multi_reg_write(sensor->regmap, mode->regs, mode->num_regs,
 				  NULL);
 	if (ret)
@@ -2140,6 +2204,38 @@ out:
 	return ret;
 }
 
+static int imx789_get_qsc(struct imx789 *sensor, struct device *dev)
+{
+	struct nvmem_cell *cell;
+	size_t len;
+	void *qsc;
+
+	cell = devm_nvmem_cell_get(dev, "qsc");
+	if (IS_ERR(cell)) {
+		if (PTR_ERR(cell) == -ENOENT)
+			return 0;
+		return dev_err_probe(dev, PTR_ERR(cell),
+				     "failed to get QSC nvmem cell\n");
+	}
+
+	qsc = nvmem_cell_read(cell, &len);
+	if (IS_ERR(qsc))
+		return dev_err_probe(dev, PTR_ERR(qsc),
+				     "failed to read QSC data\n");
+
+	if (len != IMX766_QSC_SIZE) {
+		kfree(qsc);
+		return dev_err_probe(dev, -EINVAL,
+				     "QSC data is %zu bytes, expected %u\n",
+				     len, IMX766_QSC_SIZE);
+	}
+
+	sensor->qsc = devm_kmemdup(dev, qsc, len, GFP_KERNEL);
+	kfree(qsc);
+
+	return sensor->qsc ? 0 : -ENOMEM;
+}
+
 static int imx789_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -2165,6 +2261,10 @@ static int imx789_probe(struct i2c_client *client)
 	if (clk_get_rate(sensor->clk) != IMX789_EXT_CLK)
 		return dev_err_probe(dev, -EINVAL, "unsupported clock rate %lu\n",
 				     clk_get_rate(sensor->clk));
+
+	ret = imx789_get_qsc(sensor, dev);
+	if (ret)
+		return ret;
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(imx789_supply_names); i++)
 		sensor->supplies[i].supply = imx789_supply_names[i];

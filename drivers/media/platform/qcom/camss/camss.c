@@ -4460,7 +4460,7 @@ static const struct resources_icc icc_res_sm8550[] = {
 	{
 		.name = "hf_0_mnoc",
 		.icc_bw_tbl.avg = 2097152,
-		.icc_bw_tbl.peak = 2097152,
+		.icc_bw_tbl.peak = 3145728,
 	},
 };
 

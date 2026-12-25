@@ -1273,6 +1273,8 @@
 
 		power-domains = <&camcc TITAN_TOP_GDSC>;
 		lens-focus = <&cam_main_lens>;
+		nvmem-cells = <&cam_main_qsc>;
+		nvmem-cell-names = "qsc";
 
 		orientation = <1>;
 		rotation = <270>;
@@ -1308,6 +1310,16 @@
 		label = "cam_main_eeprom";
 		vcc-supply = <&pm8350c_l2>;
 		read-only;
+
+		nvmem-layout {
+			compatible = "fixed-layout";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			cam_main_qsc: qsc@1e30 {
+				reg = <0x1e30 0xc00>;
+			};
+		};
 	};
 };
 
