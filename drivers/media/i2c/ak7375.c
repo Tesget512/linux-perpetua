@@ -101,6 +101,7 @@ struct ak7375_device {
 
 	/* active or standby mode */
 	bool active;
+	int cur_pos;
 };
 
 static inline struct ak7375_device *to_ak7375_vcm(struct v4l2_ctrl *ctrl)
@@ -135,20 +136,53 @@ static int ak7375_i2c_write(struct ak7375_device *ak7375,
 	return 0;
 }
 
+#define AK7375_RAMP_THRESH	128
+#define AK7375_RAMP_MAX_STEPS	3
+
 static int ak7375_set_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct ak7375_device *dev_vcm = to_ak7375_vcm(ctrl);
 	const struct ak73xx_chipdef *cdef = dev_vcm->cdef;
-	int ret;
+	int ret = 0;
 
 	if (!pm_runtime_get_if_in_use(dev_vcm->sd.dev))
 		return 0;
 
-	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE)
-		ret = ak7375_i2c_write(dev_vcm, cdef->reg_position,
-				       ctrl->val << cdef->shift_pos, 2);
-	else
+	if (ctrl->id == V4L2_CID_FOCUS_ABSOLUTE) {
+		int target = ctrl->val;
+		int cur = dev_vcm->cur_pos;
+		int delta = target - cur;
+		int abs_delta = abs(delta);
+
+		if (abs_delta > AK7375_RAMP_THRESH) {
+			int steps = clamp(abs_delta / AK7375_RAMP_THRESH, 2,
+					  AK7375_RAMP_MAX_STEPS);
+			int s;
+
+			for (s = 1; s < steps; s++) {
+				int pos = cur + (delta * s) / steps;
+
+				ret = ak7375_i2c_write(dev_vcm,
+						       cdef->reg_position,
+						       pos << cdef->shift_pos,
+						       2);
+				if (ret)
+					break;
+				dev_vcm->cur_pos = pos;
+				usleep_range(cdef->ctrl_delay_us,
+					     cdef->ctrl_delay_us + 200);
+			}
+		}
+
+		if (!ret) {
+			ret = ak7375_i2c_write(dev_vcm, cdef->reg_position,
+					       target << cdef->shift_pos, 2);
+			if (!ret)
+				dev_vcm->cur_pos = target;
+		}
+	} else {
 		ret = -EINVAL;
+	}
 
 	pm_runtime_put(dev_vcm->sd.dev);
 
@@ -306,6 +340,7 @@ static int __maybe_unused ak7375_vcm_suspend(struct device *dev)
 		return ret;
 
 	ak7375_dev->active = false;
+	ak7375_dev->cur_pos = 0;
 
 	return 0;
 }
@@ -360,6 +395,7 @@ static int __maybe_unused ak7375_vcm_resume(struct device *dev)
 	}
 
 	ak7375_dev->active = true;
+	ak7375_dev->cur_pos = ak7375_dev->focus->val;
 
 	return 0;
 }

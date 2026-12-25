@@ -35,9 +35,16 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
-/* Vendor normal-mode range; values above 2047 require HBM (0x53 0xe0). */
+/*
+ * Vendor brightness range: 0..2047 is normal mode (WRCTRLD 0x28); 2048..4095
+ * engages sunlight global HBM (WRCTRLD 0xe0, stock hbm-enter-switch-command).
+ */
 #define S6E3HC3_BRIGHTNESS_DEFAULT	1024
-#define S6E3HC3_BRIGHTNESS_MAX		2047
+#define S6E3HC3_BRIGHTNESS_NORMAL_MAX	2047
+#define S6E3HC3_BRIGHTNESS_MAX		4095
+
+/* Stock qcom,mdss-dsi-qsync-min-refresh-rate = <0x18> (24 Hz idle floor). */
+#define S6E3HC3_ADFR_MIN_FPS_DEFAULT	24
 
 /*
  * Always-on display, set by the compositor while its lock screen shows the
@@ -83,7 +90,12 @@ struct s6e3hc3 {
 	struct s6e3hc3_fp *fp;
 	unsigned int rate_hz;
 	unsigned int want_hz;
+	unsigned int adfr_min_fps;
+	u8 power_mode;
+	u32 cold_wakes;
+	u32 retained_wakes;
 	bool panel_on;
+	bool hbm_active;
 	bool fp_active;
 	bool in_aod;
 	bool retained;
@@ -95,6 +107,7 @@ static struct s6e3hc3 *s6e3hc3_panel;
 
 static int s6e3hc3_aod_exit_locked(struct s6e3hc3 *ctx);
 static int s6e3hc3_follow_rate_locked(struct s6e3hc3 *ctx);
+static int s6e3hc3_apply_adfr_locked(struct s6e3hc3 *ctx);
 
 #include "panel-samsung-s6e3hc3-fp.h"
 
@@ -157,14 +170,92 @@ static void s6e3hc3_send_pps(struct s6e3hc3 *ctx,
 }
 
 /*
+ * Stock timing@wqhd_oplus_120 qcom,mdss-dsi-qsync-min-fps-{0..9}-command:
+ * frame skip count = (120 / min_fps) - 1 written to 0xbd offset 0x14.
+ */
+static int s6e3hc3_adfr_skip_code(unsigned int min_fps)
+{
+	switch (min_fps) {
+	case 0:
+	case 120:
+		return 0x00;
+	case 60:
+		return 0x01;
+	case 40:
+		return 0x02;
+	case 30:
+		return 0x03;
+	case 24:
+		return 0x04;
+	case 20:
+		return 0x05;
+	case 15:
+		return 0x07;
+	case 12:
+		return 0x09;
+	case 10:
+		return 0x0b;
+	case 8:
+		return 0x0e;
+	case 6:
+		return 0x13;
+	default:
+		return -EINVAL;
+	}
+}
+
+static bool s6e3hc3_power_mode_ready(u8 status)
+{
+	/* Stock qcom,mdss-dsi-panel-status-value = 0x9d / 0x9f. */
+	return (status & 0x9c) == 0x9c;
+}
+
+static int s6e3hc3_apply_adfr_locked(struct s6e3hc3 *ctx)
+{
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned long mode_flags;
+	int skip;
+	u8 cmd[2];
+
+	lockdep_assert_held(&ctx->lock);
+
+	if (!ctx->panel_on || ctx->in_aod || ctx->rate_hz != 120)
+		return 0;
+
+	skip = ctx->fp_active ? 0x00 : s6e3hc3_adfr_skip_code(ctx->adfr_min_fps);
+	if (skip < 0)
+		skip = 0x00;
+
+	cmd[0] = 0xbd;
+	cmd[1] = skip;
+
+	mode_flags = ctx->dsi->mode_flags;
+	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xb0, 0x00, 0x14, 0xbd);
+	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, cmd, sizeof(cmd));
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf7, 0x0f);
+	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
+
+	ctx->dsi->mode_flags = mode_flags;
+
+	return dsi_ctx.accum_err;
+}
+
+/*
  * Vendor TE1/TE2 dividers and LTPO scan/frequency blocks from
  * timing@wqhd_sdc_{60,90,120}. Shared between cold init and live switching.
  */
-static void s6e3hc3_write_te_and_rate(struct mipi_dsi_multi_context *dsi_ctx,
+static void s6e3hc3_write_te_and_rate(struct s6e3hc3 *ctx,
+				      struct mipi_dsi_multi_context *dsi_ctx,
 				      unsigned int hz, bool cold_init)
 {
 	u8 te_div = hz == 60 ? 0x05 : hz == 90 ? 0x03 : 0x02;
 	u8 te_cmd[2] = { 0xb9, te_div };
+	int skip = (hz == 120 && !ctx->fp_active) ?
+		   s6e3hc3_adfr_skip_code(ctx->adfr_min_fps) : 0x00;
+	u8 skip_cmd[2] = { 0xbd, hz == 60 ? 0x01 : (skip > 0 ? skip : 0x00) };
 
 	/* TE1 */
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0x5a, 0x5a);
@@ -214,10 +305,8 @@ static void s6e3hc3_write_te_and_rate(struct mipi_dsi_multi_context *dsi_ctx,
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x16, 0xbd);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x77);
 		mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xb0, 0x00, 0x14, 0xbd);
-		if (hz == 60)
-			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x01);
-		else
-			mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xbd, 0x00);
+		mipi_dsi_dcs_write_buffer_multi(dsi_ctx, skip_cmd,
+						sizeof(skip_cmd));
 	}
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf7, 0x0f);
 	mipi_dsi_dcs_write_seq_multi(dsi_ctx, 0xf0, 0xa5, 0xa5);
@@ -252,7 +341,7 @@ static int s6e3hc3_send_rate_locked(struct s6e3hc3 *ctx, unsigned int hz)
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfc, 0xa5, 0xa5);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 
-	s6e3hc3_write_te_and_rate(&dsi_ctx, hz, false);
+	s6e3hc3_write_te_and_rate(ctx, &dsi_ctx, hz, false);
 
 	ctx->dsi->mode_flags = mode_flags;
 
@@ -382,7 +471,8 @@ static int s6e3hc3_aod_exit_locked(struct s6e3hc3 *ctx)
 	mipi_dsi_msleep(&dsi_ctx, wait_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-				     0x28);
+				     brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX ?
+				     0xe0 : 0x28);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0xa5, 0xa5);
 	mipi_dsi_msleep(&dsi_ctx, wait_ms);
@@ -394,6 +484,7 @@ static int s6e3hc3_aod_exit_locked(struct s6e3hc3 *ctx)
 		return dsi_ctx.accum_err;
 
 	ctx->in_aod = false;
+	ctx->hbm_active = brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX;
 	target_hz = ctx->want_hz ?: (ctx->rate_hz ?: 120);
 	return s6e3hc3_send_rate_locked(ctx, target_hz);
 }
@@ -434,7 +525,7 @@ static int s6e3hc3_on(struct s6e3hc3 *ctx, unsigned int hz)
 	mipi_dsi_usleep_range(&dsi_ctx, 6000, 7000);
 
 	/* [03..35] TE1, TE2, 121 ms sleep-out settle, and LTPO scan/rate. */
-	s6e3hc3_write_te_and_rate(&dsi_ctx, hz, true);
+	s6e3hc3_write_te_and_rate(ctx, &dsi_ctx, hz, true);
 
 	/* [36..38] */
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
@@ -541,9 +632,35 @@ static int s6e3hc3_prepare(struct drm_panel *panel)
 
 	ctx->rate_hz = hz;
 	ctx->in_aod = false;
+	ctx->hbm_active = false;
 	mutex_unlock(&ctx->lock);
 
 	return 0;
+}
+
+static void s6e3hc3_check_power_mode_locked(struct s6e3hc3 *ctx)
+{
+	unsigned long mode_flags = ctx->dsi->mode_flags;
+	u8 status = 0;
+	int ret;
+
+	lockdep_assert_held(&ctx->lock);
+
+	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
+	ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &status);
+	ctx->dsi->mode_flags = mode_flags;
+
+	if (ret) {
+		dev_warn(&ctx->dsi->dev,
+			 "ESD power-mode read (0x0a) failed: %d\n", ret);
+		return;
+	}
+
+	ctx->power_mode = status;
+	if (!s6e3hc3_power_mode_ready(status))
+		dev_warn(&ctx->dsi->dev,
+			 "unexpected panel power mode 0x%02x (expected 0x9d/0x9f)\n",
+			 status);
 }
 
 static int s6e3hc3_enable(struct drm_panel *panel)
@@ -571,11 +688,15 @@ static int s6e3hc3_enable(struct drm_panel *panel)
 			ret = dsi_ctx.accum_err;
 			panel->followers_suppressed = false;
 		}
-		if (!ret)
+		if (!ret) {
 			ctx->panel_on = true;
-		else
+			ctx->retained_wakes++;
+			if (!ctx->in_aod)
+				s6e3hc3_check_power_mode_locked(ctx);
+		} else {
 			dev_err(&ctx->dsi->dev,
 				"Failed to wake retained panel: %d\n", ret);
+		}
 		mutex_unlock(&ctx->lock);
 		return ret;
 	}
@@ -583,7 +704,9 @@ static int s6e3hc3_enable(struct drm_panel *panel)
 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
 	if (!dsi_ctx.accum_err) {
 		ctx->panel_on = true;
+		ctx->cold_wakes++;
 		s6e3hc3_follow_rate_locked(ctx);
+		s6e3hc3_check_power_mode_locked(ctx);
 	}
 	mutex_unlock(&ctx->lock);
 
@@ -619,6 +742,7 @@ static int s6e3hc3_disable(struct drm_panel *panel)
 
 	ctx->retained = false;
 	ctx->in_aod = false;
+	ctx->hbm_active = false;
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
 
 	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
@@ -643,6 +767,7 @@ static int s6e3hc3_unprepare(struct drm_panel *panel)
 
 	ctx->retained = false;
 	ctx->in_aod = false;
+	ctx->hbm_active = false;
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	regulator_bulk_disable(ARRAY_SIZE(s6e3hc3_supplies), ctx->supplies);
 	mutex_unlock(&ctx->lock);
@@ -773,12 +898,90 @@ static int s6e3hc3_bl_update_status(struct backlight_device *bl)
 
 	mode_flags = dsi->mode_flags;
 	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+	if (brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX && !ctx->hbm_active) {
+		/* Stock qcom,mdss-dsi-hbm-enter-switch-command WRCTRLD=0xe0. */
+		ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					 (u8[]){ 0xe0 }, 1);
+		if (ret < 0)
+			goto out_restore;
+		ctx->hbm_active = true;
+	} else if (brightness <= S6E3HC3_BRIGHTNESS_NORMAL_MAX && ctx->hbm_active) {
+		/* Leave sunlight HBM back to normal smooth dimming (0x28). */
+		ret = mipi_dsi_dcs_write(dsi, MIPI_DCS_WRITE_CONTROL_DISPLAY,
+					 (u8[]){ 0x28 }, 1);
+		if (ret < 0)
+			goto out_restore;
+		ctx->hbm_active = false;
+	}
 	ret = mipi_dsi_dcs_set_display_brightness_large(dsi, brightness);
+out_restore:
 	dsi->mode_flags = mode_flags;
 	mutex_unlock(&ctx->lock);
 
 	return ret < 0 ? ret : 0;
 }
+
+static ssize_t adfr_min_fps_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct s6e3hc3 *ctx = dev_get_drvdata(dev);
+	unsigned int min_fps;
+
+	mutex_lock(&ctx->lock);
+	min_fps = ctx->adfr_min_fps;
+	mutex_unlock(&ctx->lock);
+
+	return sysfs_emit(buf, "%u\n", min_fps);
+}
+
+static ssize_t adfr_min_fps_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct s6e3hc3 *ctx = dev_get_drvdata(dev);
+	unsigned int min_fps;
+	int ret;
+
+	ret = kstrtouint(buf, 0, &min_fps);
+	if (ret)
+		return ret;
+	if (s6e3hc3_adfr_skip_code(min_fps) < 0)
+		return -EINVAL;
+
+	mutex_lock(&ctx->lock);
+	ctx->adfr_min_fps = min_fps;
+	ret = s6e3hc3_apply_adfr_locked(ctx);
+	mutex_unlock(&ctx->lock);
+
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(adfr_min_fps);
+
+static ssize_t panel_status_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct s6e3hc3 *ctx = dev_get_drvdata(dev);
+	ssize_t count;
+
+	mutex_lock(&ctx->lock);
+	count = sysfs_emit(buf,
+			   "panel_on=%u retained=%u in_aod=%u hbm=%u fp=%u rate_hz=%u adfr_min_fps=%u power_mode=%02x cold_wakes=%u retained_wakes=%u\n",
+			   ctx->panel_on, ctx->retained, ctx->in_aod,
+			   ctx->hbm_active, ctx->fp_active, ctx->rate_hz,
+			   ctx->adfr_min_fps, ctx->power_mode, ctx->cold_wakes,
+			   ctx->retained_wakes);
+	mutex_unlock(&ctx->lock);
+
+	return count;
+}
+static DEVICE_ATTR_RO(panel_status);
+
+static struct attribute *s6e3hc3_attrs[] = {
+	&dev_attr_adfr_min_fps.attr,
+	&dev_attr_panel_status.attr,
+	NULL,
+};
+ATTRIBUTE_GROUPS(s6e3hc3);
 
 static const struct backlight_ops s6e3hc3_bl_ops = {
 	.update_status = s6e3hc3_bl_update_status,
@@ -848,6 +1051,7 @@ static int s6e3hc3_probe(struct mipi_dsi_device *dsi)
 				     "Failed to get reset-gpios\n");
 
 	ctx->dsi = dsi;
+	ctx->adfr_min_fps = S6E3HC3_ADFR_MIN_FPS_DEFAULT;
 	ret = devm_mutex_init(dev, &ctx->lock);
 	if (ret)
 		return ret;
@@ -910,6 +1114,7 @@ static struct mipi_dsi_driver s6e3hc3_driver = {
 	.driver = {
 		.name = "panel-samsung-s6e3hc3",
 		.of_match_table = s6e3hc3_of_match,
+		.dev_groups = s6e3hc3_groups,
 	},
 };
 module_mipi_dsi_driver(s6e3hc3_driver);

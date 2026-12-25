@@ -76,17 +76,19 @@
 
 #define SYNA_TCM_OBJECT_FINGER			1
 #define SYNA_TCM_OBJECT_GLOVED_FINGER		2
+#define SYNA_TCM_OBJECT_PALM			5
+#define SYNA_TCM_OBJECT_LARGE_OBJECT		6
 
 #define SYNA_TCM_TOUCH_REPORT_CONFIG_SIZE	128
 
 #define SYNA_TCM_POWER_DELAY_MS			200
 #define SYNA_TCM_RESET_ACTIVE_MS		20
-#define SYNA_TCM_RESET_DELAY_MS			200
+#define SYNA_TCM_RESET_DELAY_MS			80
 #define SYNA_TCM_IRQ_ENABLE_DELAY_MS		20
 #define SYNA_TCM_RESPONSE_TIMEOUT_MS		3000
 #define SYNA_TCM_APP_STATUS_POLL_MS		100
 #define SYNA_TCM_APP_STATUS_TIMEOUT_MS		1000
-#define SYNA_TCM_RESUME_DELAY_MS		100
+#define SYNA_TCM_RESUME_DELAY_MS		50
 #define SYNA_TCM_READ_RETRY_US			5000
 #define SYNA_TCM_WRITE_DELAY_US			500
 
@@ -101,6 +103,9 @@ enum syna_tcm_touch_code {
 	SYNA_TCM_TOUCH_OBJECT_N_CLASSIFICATION = 0x07,
 	SYNA_TCM_TOUCH_OBJECT_N_X_POSITION = 0x08,
 	SYNA_TCM_TOUCH_OBJECT_N_Y_POSITION = 0x09,
+	SYNA_TCM_TOUCH_OBJECT_N_Z = 0x0a,
+	SYNA_TCM_TOUCH_OBJECT_N_X_WIDTH = 0x0b,
+	SYNA_TCM_TOUCH_OBJECT_N_Y_WIDTH = 0x0c,
 	SYNA_TCM_TOUCH_GESTURE_ID = 0x10,
 	SYNA_TCM_TOUCH_NUM_OF_ACTIVE_OBJECTS = 0x18,
 	SYNA_TCM_TOUCH_GESTURE_DATA = 0x1b,
@@ -144,6 +149,8 @@ struct syna_tcm_object {
 	u8 status;
 	unsigned int x;
 	unsigned int y;
+	unsigned int wx;
+	unsigned int wy;
 };
 
 struct syna_tcm_i2c {
@@ -231,6 +238,18 @@ static const u8 syna_tcm_touch_config[] = {
 	SYNA_TCM_TOUCH_OBJECT_N_CLASSIFICATION, 4,
 	SYNA_TCM_TOUCH_OBJECT_N_X_POSITION, 16,
 	SYNA_TCM_TOUCH_OBJECT_N_Y_POSITION, 16,
+	SYNA_TCM_TOUCH_OBJECT_N_X_WIDTH, 8,
+	SYNA_TCM_TOUCH_OBJECT_N_Y_WIDTH, 8,
+	SYNA_TCM_TOUCH_FOREACH_END,
+	SYNA_TCM_TOUCH_END,
+};
+
+static const u8 syna_tcm_touch_config_basic[] = {
+	SYNA_TCM_TOUCH_FOREACH_ACTIVE_OBJECT,
+	SYNA_TCM_TOUCH_OBJECT_N_INDEX, 4,
+	SYNA_TCM_TOUCH_OBJECT_N_CLASSIFICATION, 4,
+	SYNA_TCM_TOUCH_OBJECT_N_X_POSITION, 16,
+	SYNA_TCM_TOUCH_OBJECT_N_Y_POSITION, 16,
 	SYNA_TCM_TOUCH_FOREACH_END,
 	SYNA_TCM_TOUCH_END,
 };
@@ -240,7 +259,24 @@ static const u8 syna_tcm_touch_config[] = {
  * Keeping one layout across modes avoids a contact discontinuity while
  * fingerprint presentation wakes the display.
  */
+static const u8 syna_tcm_fod_prefix[] = {
+	0x10, 8, 0xc6, 48, 0xc7, 192,
+};
+
 static const u8 syna_tcm_gesture_config[] = {
+	0x10, 8, 0xc6, 48, 0xc7, 192,
+	SYNA_TCM_TOUCH_FOREACH_ACTIVE_OBJECT,
+	SYNA_TCM_TOUCH_OBJECT_N_INDEX, 4,
+	SYNA_TCM_TOUCH_OBJECT_N_CLASSIFICATION, 4,
+	SYNA_TCM_TOUCH_OBJECT_N_X_POSITION, 16,
+	SYNA_TCM_TOUCH_OBJECT_N_Y_POSITION, 16,
+	SYNA_TCM_TOUCH_OBJECT_N_X_WIDTH, 8,
+	SYNA_TCM_TOUCH_OBJECT_N_Y_WIDTH, 8,
+	SYNA_TCM_TOUCH_FOREACH_END,
+	SYNA_TCM_TOUCH_END,
+};
+
+static const u8 syna_tcm_gesture_config_basic[] = {
 	0x10, 8, 0xc6, 48, 0xc7, 192,
 	SYNA_TCM_TOUCH_FOREACH_ACTIVE_OBJECT,
 	SYNA_TCM_TOUCH_OBJECT_N_INDEX, 4,
@@ -599,6 +635,14 @@ static int syna_tcm_parse_touch_report(struct syna_tcm_i2c *ts)
 			if (object)
 				object->y = data;
 			break;
+		case SYNA_TCM_TOUCH_OBJECT_N_X_WIDTH:
+			if (object)
+				object->wx = data;
+			break;
+		case SYNA_TCM_TOUCH_OBJECT_N_Y_WIDTH:
+			if (object)
+				object->wy = data;
+			break;
 		case SYNA_TCM_TOUCH_NUM_OF_ACTIVE_OBJECTS:
 			active_objects = data;
 			have_count = true;
@@ -716,16 +760,32 @@ static void syna_tcm_report_touch(struct syna_tcm_i2c *ts)
 	input_set_timestamp(ts->input, ts->irq_time);
 	ts->fod_contact = false;
 	for (i = 0; i < ts->max_objects; i++) {
-		object = &ts->objects[i];
+		bool is_palm;
 
-		if (object->status != SYNA_TCM_OBJECT_FINGER &&
+		object = &ts->objects[i];
+		is_palm = object->status == SYNA_TCM_OBJECT_PALM ||
+			  object->status == SYNA_TCM_OBJECT_LARGE_OBJECT;
+
+		if (!is_palm &&
+		    object->status != SYNA_TCM_OBJECT_FINGER &&
 		    object->status != SYNA_TCM_OBJECT_GLOVED_FINGER)
 			continue;
 
 		input_mt_slot(ts->input, i);
-		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
+		input_mt_report_slot_state(ts->input,
+					   is_palm ? MT_TOOL_PALM : MT_TOOL_FINGER,
+					   true);
 		touchscreen_report_pos(ts->input, &ts->prop,
 				       object->x, object->y, true);
+		if (object->wx || object->wy) {
+			unsigned int major = max(object->wx, object->wy);
+			unsigned int minor = min(object->wx, object->wy);
+
+			input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR,
+					 min_t(unsigned int, major, 255));
+			input_report_abs(ts->input, ABS_MT_TOUCH_MINOR,
+					 min_t(unsigned int, minor, 255));
+		}
 	}
 
 	input_mt_sync_frame(ts->input);
@@ -1041,6 +1101,19 @@ static int syna_tcm_set_report_config(struct syna_tcm_i2c *ts)
 
 	error = syna_tcm_command(ts, SYNA_TCM_CMD_SET_TOUCH_REPORT_CONFIG,
 				 config, length);
+	if (error) {
+		/* Fall back to compact layout without X/Y width fields. */
+		memset(config, 0, length);
+		if (ts->has_panel)
+			memcpy(config, syna_tcm_gesture_config_basic,
+			       sizeof(syna_tcm_gesture_config_basic));
+		else
+			memcpy(config, syna_tcm_touch_config_basic,
+			       sizeof(syna_tcm_touch_config_basic));
+
+		error = syna_tcm_command(ts, SYNA_TCM_CMD_SET_TOUCH_REPORT_CONFIG,
+					 config, length);
+	}
 	kfree(config);
 
 	return error;
@@ -1073,9 +1146,9 @@ static int syna_tcm_get_report_config(struct syna_tcm_i2c *ts)
 	if (!ts->has_panel)
 		return 0;
 
-	ts->fod_layout = ts->config_length >= sizeof(syna_tcm_gesture_config) &&
-			 !memcmp(ts->config, syna_tcm_gesture_config,
-				 sizeof(syna_tcm_gesture_config));
+	ts->fod_layout = ts->config_length >= sizeof(syna_tcm_fod_prefix) &&
+			 !memcmp(ts->config, syna_tcm_fod_prefix,
+				 sizeof(syna_tcm_fod_prefix));
 	ts->gesture_id_layout = ts->config_length >= 2 &&
 				ts->config[0] == SYNA_TCM_TOUCH_GESTURE_ID &&
 				ts->config[1] == 8;
@@ -1350,6 +1423,8 @@ static int syna_tcm_setup_input(struct syna_tcm_i2c *ts)
 
 	input_set_abs_params(input, ABS_MT_POSITION_X, 0, ts->max_x, 0, 0);
 	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ts->max_y, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
+	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
 	touchscreen_parse_properties(input, true, &ts->prop);
 
 	error = input_mt_init_slots(input, ts->max_objects,

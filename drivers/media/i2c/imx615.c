@@ -646,17 +646,115 @@ static const struct cci_reg_sequence imx615_mode_1640x1232_regs[] = {
 };
 
 /*
+ * Stock RMX3301 QTech IMX615 Mode[0]: 6560x4928@15 fps (32 MP full-res 1x1).
+ * Extracted verbatim from com.qti.sensormodule.qtech_imx615.bin (89 regs).
+ */
+static const struct cci_reg_sequence imx615_mode_6560x4928_regs[] = {
+	{ CCI_REG8(0x0112), 0x0a },
+	{ CCI_REG8(0x0113), 0x0a },
+	{ CCI_REG8(0x0114), 0x03 },
+	{ CCI_REG8(0x0342), 0x2c },
+	{ CCI_REG8(0x0343), 0xd8 },
+	{ CCI_REG8(0x0340), 0x13 },
+	{ CCI_REG8(0x0341), 0x99 },
+	{ CCI_REG8(0x0344), 0x00 },
+	{ CCI_REG8(0x0345), 0x00 },
+	{ CCI_REG8(0x0346), 0x00 },
+	{ CCI_REG8(0x0347), 0x00 },
+	{ CCI_REG8(0x0348), 0x19 },
+	{ CCI_REG8(0x0349), 0x9f },
+	{ CCI_REG8(0x034a), 0x13 },
+	{ CCI_REG8(0x034b), 0x3f },
+	{ CCI_REG8(0x0900), 0x00 },
+	{ CCI_REG8(0x0901), 0x11 },
+	{ CCI_REG8(0x0902), 0x0a },
+	{ CCI_REG8(0x3246), 0x01 },
+	{ CCI_REG8(0x3247), 0x01 },
+	{ CCI_REG8(0x0401), 0x00 },
+	{ CCI_REG8(0x0404), 0x00 },
+	{ CCI_REG8(0x0405), 0x10 },
+	{ CCI_REG8(0x0408), 0x00 },
+	{ CCI_REG8(0x0409), 0x00 },
+	{ CCI_REG8(0x040a), 0x00 },
+	{ CCI_REG8(0x040b), 0x00 },
+	{ CCI_REG8(0x040c), 0x19 },
+	{ CCI_REG8(0x040d), 0xa0 },
+	{ CCI_REG8(0x040e), 0x13 },
+	{ CCI_REG8(0x040f), 0x40 },
+	{ CCI_REG8(0x034c), 0x19 },
+	{ CCI_REG8(0x034d), 0xa0 },
+	{ CCI_REG8(0x034e), 0x13 },
+	{ CCI_REG8(0x034f), 0x40 },
+	{ CCI_REG8(0x0301), 0x05 },
+	{ CCI_REG8(0x0303), 0x02 },
+	{ CCI_REG8(0x0305), 0x02 },
+	{ CCI_REG8(0x0306), 0x00 },
+	{ CCI_REG8(0x0307), 0xe1 },
+	{ CCI_REG8(0x030b), 0x01 },
+	{ CCI_REG8(0x030d), 0x04 },
+	{ CCI_REG8(0x030e), 0x01 },
+	{ CCI_REG8(0x030f), 0x0c },
+	{ CCI_REG8(0x0310), 0x01 },
+	{ CCI_REG8(0x3620), 0x01 },
+	{ CCI_REG8(0x3621), 0x01 },
+	{ CCI_REG8(0x3c12), 0x62 },
+	{ CCI_REG8(0x3c13), 0x32 },
+	{ CCI_REG8(0x3c14), 0x20 },
+	{ CCI_REG8(0x3f0c), 0x00 },
+	{ CCI_REG8(0x3f14), 0x01 },
+	{ CCI_REG8(0x3f80), 0x00 },
+	{ CCI_REG8(0x3f81), 0x46 },
+	{ CCI_REG8(0x3f8c), 0x00 },
+	{ CCI_REG8(0x3f8d), 0x00 },
+	{ CCI_REG8(0x3ffc), 0x00 },
+	{ CCI_REG8(0x3ffd), 0x6e },
+	{ CCI_REG8(0x3ffe), 0x00 },
+	{ CCI_REG8(0x3fff), 0x64 },
+	{ CCI_REG8(0x0202), 0x13 },
+	{ CCI_REG8(0x0203), 0x69 },
+	{ CCI_REG8(0x0204), 0x00 },
+	{ CCI_REG8(0x0205), 0x70 },
+	{ CCI_REG8(0x020e), 0x01 },
+	{ CCI_REG8(0x020f), 0x00 },
+	{ CCI_REG8(0x0210), 0x01 },
+	{ CCI_REG8(0x0211), 0x00 },
+	{ CCI_REG8(0x0212), 0x01 },
+	{ CCI_REG8(0x0213), 0x00 },
+	{ CCI_REG8(0x0214), 0x01 },
+	{ CCI_REG8(0x0215), 0x00 },
+	{ CCI_REG8(0xc47e), 0x01 },
+	{ CCI_REG8(0xc47f), 0x01 },
+	{ CCI_REG8(0x9856), 0x78 },
+	{ CCI_REG8(0x9857), 0x00 },
+	{ CCI_REG8(0x9858), 0x00 },
+	{ CCI_REG8(0xaf00), 0x00 },
+	{ CCI_REG8(0xaf01), 0x04 },
+	{ CCI_REG8(0xaf02), 0x00 },
+	{ CCI_REG8(0xaf03), 0x04 },
+	{ CCI_REG8(0xaf04), 0x00 },
+	{ CCI_REG8(0xaf05), 0x08 },
+	{ CCI_REG8(0xae06), 0x04 },
+	{ CCI_REG8(0xae09), 0x16 },
+	{ CCI_REG8(0xae07), 0x16 },
+	{ CCI_REG8(0xae0a), 0x16 },
+	{ CCI_REG8(0xae08), 0x16 },
+	{ CCI_REG8(0xae0b), 0x16 },
+};
+
+/*
  * D-PHY DDR link frequencies (half the per-lane bit rate):
  * - 334.40 MHz: 19.2 MHz / 3 * 209 / 2 / 2 = 334.4 MHz (668.8 Mbps/lane)
  * - 262.56 MHz: 19.2 MHz / 5 * 547 / 4 / 2 = 262.56 MHz (525.12 Mbps/lane)
  * - 444.80 MHz: 19.2 MHz / 3 * 278 / 2 / 2 = 444.8 MHz (889.6 Mbps/lane)
  * - 355.20 MHz: 19.2 MHz / 3 * 222 / 2 / 2 = 355.2 MHz (710.4 Mbps/lane)
+ * - 643.20 MHz: 19.2 MHz / 4 * 268 / 1 / 2 = 643.2 MHz (1286.4 Mbps/lane)
  */
 static const s64 imx615_link_freqs[] = {
 	334400000,
 	262560000,
 	444800000,
 	355200000,
+	643200000,
 };
 
 static const struct imx615_mode imx615_modes[] = {
@@ -727,6 +825,23 @@ static const struct imx615_mode imx615_modes[] = {
 		.link_freq_index = 3,
 		.regs = imx615_mode_1640x1232_regs,
 		.num_regs = ARRAY_SIZE(imx615_mode_1640x1232_regs),
+	},
+	{
+		.width = 6560,
+		.height = 4928,
+		.fll = 5017,
+		.llp = 11480,
+		.crop = {
+			.left = 0,
+			.top = 0,
+			.width = 6560,
+			.height = 4928,
+		},
+		/* VT PLL: 19.2 MHz / 2 * 225 / (2 * 5), 4 pixels/clk */
+		.pixel_rate = 864000000,
+		.link_freq_index = 4,
+		.regs = imx615_mode_6560x4928_regs,
+		.num_regs = ARRAY_SIZE(imx615_mode_6560x4928_regs),
 	},
 };
 

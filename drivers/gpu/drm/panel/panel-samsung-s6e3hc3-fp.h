@@ -10,7 +10,7 @@
  * Lock ordering: fp->lock is always outer to ctx->lock.
  */
 
-#define S6E3HC3_FP_TIMEOUT_MS	5000
+#define S6E3HC3_FP_TIMEOUT_MS	30000
 #define S6E3HC3_FP_RETRY_MS	1000
 
 struct s6e3hc3_fp {
@@ -61,12 +61,14 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 
 	/*
 	 * Stock timing@wqhd_sdc_{60,90,120} qcom,mdss-dsi-hbm-off-command:
-	 * restore normal dimming (WRCTRLD 0x28) and requested backlight,
-	 * restore normal emission duty via 0xbd/0x65 (0x015e), and latch.
+	 * restore WRCTRLD (0xe0 if sunlight HBM brightness > 2047, else 0x28)
+	 * and requested backlight, restore normal emission duty via 0xbd/0x65
+	 * (0x015e), and latch.
 	 */
 	dsi_ctx = (struct mipi_dsi_multi_context) { .dsi = ctx->dsi };
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, MIPI_DCS_WRITE_CONTROL_DISPLAY,
-				     0x28);
+				     brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX ?
+				     0xe0 : 0x28);
 	mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, bl_cmd, sizeof(bl_cmd));
 	mipi_dsi_msleep(&dsi_ctx, frame_ms);
 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xf0, 0x5a, 0x5a);
@@ -88,7 +90,9 @@ static int s6e3hc3_fp_off_locked(struct s6e3hc3 *ctx)
 	}
 
 	ctx->fp_active = false;
+	ctx->hbm_active = brightness > S6E3HC3_BRIGHTNESS_NORMAL_MAX;
 	s6e3hc3_follow_rate_locked(ctx);
+	s6e3hc3_apply_adfr_locked(ctx);
 	return 0;
 }
 
@@ -115,6 +119,8 @@ static int s6e3hc3_fp_on_locked(struct s6e3hc3 *ctx)
 
 	frame_ms = ctx->rate_hz == 90 ? 11 : ctx->rate_hz == 60 ? 10 : 8;
 	ctx->fp_active = true;
+	/* Lock LTPO floor to 120 Hz during optical fingerprint illumination. */
+	s6e3hc3_apply_adfr_locked(ctx);
 
 	mode_flags = ctx->dsi->mode_flags;
 	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;

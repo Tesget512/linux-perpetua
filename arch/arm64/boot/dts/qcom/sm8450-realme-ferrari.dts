@@ -120,7 +120,7 @@
 		charge-full-design-microamp-hours = <2500000>;
 		energy-full-design-microwatt-hours = <19350000>;
 		constant-charge-current-max-microamp = <2000000>;
-		constant-charge-voltage-max-microvolt = <8900000>;
+		constant-charge-voltage-max-microvolt = <8870000>;
 		voltage-min-design-microvolt = <6700000>;
 	};
 
@@ -564,8 +564,66 @@
 		};
 
 		case-thermal {
+			polling-delay-passive = <1000>;
 			polling-delay = <5000>;
 			thermal-sensors = <&case_temp>;
+
+			trips {
+				case_warm: case-warm {
+					temperature = <43000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				case_hot: case-hot {
+					temperature = <47000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+
+				case_very_hot: case-very-hot {
+					temperature = <52000>;
+					hysteresis = <3000>;
+					type = "passive";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&case_warm>;
+					cooling-device = <&pmic_glink 0 2>;
+				};
+
+				map1 {
+					trip = <&case_hot>;
+					cooling-device = <&pmic_glink 2 3>;
+				};
+
+				map2 {
+					trip = <&case_hot>;
+					cooling-device = <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map3 {
+					trip = <&case_hot>;
+					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map4 {
+					trip = <&case_hot>;
+					cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+
+				map5 {
+					trip = <&case_very_hot>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+
+				map6 {
+					trip = <&case_very_hot>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
 		};
 
 		xo-thermal {
@@ -1283,7 +1341,7 @@
 			cam_main_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				data-lanes = <0 1 2>;
-				link-frequencies = /bits/ 64 <537600000 626400000 1075200000 1267200000>;
+				link-frequencies = /bits/ 64 <537600000 626400000 708000000 1075200000 1267200000>;
 				remote-endpoint = <&csiphy1_ep>;
 			};
 		};
@@ -1448,7 +1506,7 @@
 		port {
 			cam_front_ep: endpoint {
 				data-lanes = <1 2 3 4>;
-				link-frequencies = /bits/ 64 <334400000 262560000 444800000 355200000>;
+				link-frequencies = /bits/ 64 <334400000 262560000 444800000 355200000 643200000>;
 				remote-endpoint = <&csiphy4_ep>;
 			};
 		};
@@ -1489,6 +1547,55 @@
 
 	zap-shader {
 		firmware-name = "qcom/sm8450/ferrari/a730_zap.mbn";
+	};
+};
+
+/*
+ * Stock RMX3301 per-OPP Adreno 730 ACD levels (live DT qcom,gpu-pwrlevels).
+ * opp-317000000 and opp-220000000 are not in stock pwrlevels and remain
+ * without ACD (skipped by a6xx_gmu_acd_probe).
+ */
+&gpu_opp_table {
+	compatible = "operating-points-v2-adreno", "operating-points-v2";
+
+	opp-818000000 {
+		qcom,opp-acd-level = <0x882c5ffd>;
+	};
+
+	opp-791000000 {
+		qcom,opp-acd-level = <0x882c5ffd>;
+	};
+
+	opp-734000000 {
+		qcom,opp-acd-level = <0x882d5ffd>;
+	};
+
+	opp-640000000 {
+		qcom,opp-acd-level = <0xa82d5ffd>;
+	};
+
+	opp-599000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-545000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-492000000 {
+		qcom,opp-acd-level = <0x882e5ffd>;
+	};
+
+	opp-421000000 {
+		qcom,opp-acd-level = <0xa82e5ffd>;
+	};
+
+	opp-350000000 {
+		qcom,opp-acd-level = <0x882f5ffd>;
+	};
+
+	opp-285000000 {
+		qcom,opp-acd-level = <0x882f5ffd>;
 	};
 };
 
@@ -1533,7 +1640,8 @@
 		firmware-gpios = <&tlmm 45 GPIO_ACTIVE_HIGH>;
 
 		pinctrl-0 = <&nfc_int_active>, <&nfc_enable_active>;
-		pinctrl-names = "default";
+		pinctrl-1 = <&nfc_int_suspend>, <&nfc_enable_suspend>;
+		pinctrl-names = "default", "sleep";
 	};
 };
 
@@ -1708,6 +1816,7 @@
  */
 &pm8350b_haptics {
 	qcom,vmax-microvolt = <1650000>;
+	qcom,click-vmax-microvolt = <3600000>;
 	qcom,lra-period-us = <5715>;
 	status = "okay";
 };
@@ -2118,7 +2227,21 @@
 		bias-disable;
 	};
 
+	nfc_enable_suspend: nfc-enable-suspend-state {
+		pins = "gpio34", "gpio35", "gpio45";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
 	nfc_int_active: nfc-int-active-state {
+		pins = "gpio46";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	nfc_int_suspend: nfc-int-suspend-state {
 		pins = "gpio46";
 		function = "gpio";
 		drive-strength = <2>;
@@ -2305,3 +2428,35 @@
 &wsamacro {
 	status = "disabled";
 };
+
+/*
+ * Bind SM8450 CPU passive thermal trips (90 C alert0 in sm8450.dtsi) to their
+ * corresponding CPU cluster cooling devices so sustained loads throttle cleanly
+ * alongside hardware LMH DCVSH.
+ */
+#define FERRARI_CPU_COOLING(TRIP, CLUSTER)				\
+	polling-delay-passive = <250>;					\
+	cooling-maps {							\
+		cpu-map {						\
+			trip = <&TRIP>;					\
+			cooling-device = <CLUSTER THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; \
+		};							\
+	};
+
+&{/thermal-zones/cpu0-thermal} { FERRARI_CPU_COOLING(cpu0_alert0, &cpu0) };
+&{/thermal-zones/cpu1-thermal} { FERRARI_CPU_COOLING(cpu1_alert0, &cpu0) };
+&{/thermal-zones/cpu2-thermal} { FERRARI_CPU_COOLING(cpu2_alert0, &cpu0) };
+&{/thermal-zones/cpu3-thermal} { FERRARI_CPU_COOLING(cpu3_alert0, &cpu0) };
+
+&{/thermal-zones/cpu4-top-thermal} { FERRARI_CPU_COOLING(cpu4_top_alert0, &cpu4) };
+&{/thermal-zones/cpu4-bottom-thermal} { FERRARI_CPU_COOLING(cpu4_bottom_alert0, &cpu4) };
+&{/thermal-zones/cpu5-top-thermal} { FERRARI_CPU_COOLING(cpu5_top_alert0, &cpu4) };
+&{/thermal-zones/cpu5-bottom-thermal} { FERRARI_CPU_COOLING(cpu5_bottom_alert0, &cpu4) };
+&{/thermal-zones/cpu6-top-thermal} { FERRARI_CPU_COOLING(cpu6_top_alert0, &cpu4) };
+&{/thermal-zones/cpu6-bottom-thermal} { FERRARI_CPU_COOLING(cpu6_bottom_alert0, &cpu4) };
+
+&{/thermal-zones/cpu7-top-thermal} { FERRARI_CPU_COOLING(cpu7_top_alert0, &cpu7) };
+&{/thermal-zones/cpu7-middle-thermal} { FERRARI_CPU_COOLING(cpu7_middle_alert0, &cpu7) };
+&{/thermal-zones/cpu7-bottom-thermal} { FERRARI_CPU_COOLING(cpu7_bottom_alert0, &cpu7) };
+
+#undef FERRARI_CPU_COOLING
