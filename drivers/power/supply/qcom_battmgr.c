@@ -623,8 +623,9 @@ struct qcom_battmgr {
 	 */
 	bool hold_resending;
 
-	/* The design capacity of the board's battery, 0 for the firmware's. */
+	/* The design capacity/energy of the board's battery, 0 for the firmware's. */
 	int design_uah;
+	int design_uwh;
 
 	struct work_struct enable_work;
 	struct delayed_work hold_work;
@@ -892,7 +893,17 @@ static int qcom_battmgr_oplus_gauge_property(struct qcom_battmgr *battmgr, int p
 		battmgr->status.temperature = (s32)gauge[OPLUS_GAUGE_TEMP];
 		break;
 	case BATT_CHG_COUNTER:
-		battmgr->info.charge_count = gauge[OPLUS_GAUGE_REMAINING] * 1000;
+		if (gauge[OPLUS_GAUGE_REMAINING]) {
+			battmgr->info.charge_count = gauge[OPLUS_GAUGE_REMAINING] * 1000;
+		} else {
+			u32 full_uah = gauge[OPLUS_GAUGE_FULL] ?
+				       gauge[OPLUS_GAUGE_FULL] * 1000 :
+				       battmgr->design_uah;
+
+			battmgr->info.charge_count =
+				DIV_ROUND_CLOSEST_ULL((u64)full_uah * gauge[OPLUS_GAUGE_SOC],
+						      10000);
+		}
 		break;
 	case BATT_CYCLE_COUNT:
 		battmgr->info.cycle_count = gauge[OPLUS_GAUGE_CYCLES];
@@ -1220,6 +1231,19 @@ static int qcom_battmgr_bat_oplus_update(struct qcom_battmgr *battmgr,
 	struct qcom_battmgr_status *status = &battmgr->status;
 	int ret;
 
+	if (psp == POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN)
+		return battmgr->design_uwh ? 0 : -ENODATA;
+	if (psp == POWER_SUPPLY_PROP_ENERGY_FULL) {
+		if (!battmgr->design_uwh || !battmgr->design_uah)
+			return -ENODATA;
+		return qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CHARGE_FULL);
+	}
+	if (psp == POWER_SUPPLY_PROP_ENERGY_NOW) {
+		if (!battmgr->design_uwh || !battmgr->design_uah)
+			return -ENODATA;
+		return qcom_battmgr_bat_sm8350_update(battmgr, POWER_SUPPLY_PROP_CHARGE_COUNTER);
+	}
+
 	if (psp != POWER_SUPPLY_PROP_STATUS && psp != POWER_SUPPLY_PROP_POWER_NOW)
 		return qcom_battmgr_bat_sm8350_update(battmgr, psp);
 
@@ -1465,11 +1489,22 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->info.charge_count;
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
+		if (unit == QCOM_BATTMGR_UNIT_mAh && battmgr->design_uwh) {
+			val->intval = battmgr->design_uwh;
+			break;
+		}
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
 			return -ENODATA;
 		val->intval = battmgr->info.design_capacity;
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_FULL:
+		if (unit == QCOM_BATTMGR_UNIT_mAh && battmgr->design_uwh &&
+		    battmgr->design_uah) {
+			val->intval = DIV_ROUND_CLOSEST_ULL(
+				(u64)battmgr->info.last_full_capacity * battmgr->design_uwh,
+				battmgr->design_uah);
+			break;
+		}
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
 			return -ENODATA;
 		val->intval = battmgr->info.last_full_capacity;
@@ -1480,6 +1515,13 @@ static int qcom_battmgr_bat_get(struct qcom_battmgr *battmgr,
 		val->intval = battmgr->info.capacity_low;
 		break;
 	case POWER_SUPPLY_PROP_ENERGY_NOW:
+		if (unit == QCOM_BATTMGR_UNIT_mAh && battmgr->design_uwh &&
+		    battmgr->design_uah) {
+			val->intval = DIV_ROUND_CLOSEST_ULL(
+				(u64)battmgr->info.charge_count * battmgr->design_uwh,
+				battmgr->design_uah);
+			break;
+		}
 		if (unit != QCOM_BATTMGR_UNIT_mWh)
 			return -ENODATA;
 		val->intval = battmgr->status.capacity;
@@ -2263,6 +2305,9 @@ static const enum power_supply_property oplus_kaanapali_bat_props[] = {
 	POWER_SUPPLY_PROP_CYCLE_COUNT,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
+	POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN,
+	POWER_SUPPLY_PROP_ENERGY_FULL,
+	POWER_SUPPLY_PROP_ENERGY_NOW,
 	POWER_SUPPLY_PROP_MODEL_NAME,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
@@ -5454,6 +5499,9 @@ static int qcom_battmgr_probe(struct auxiliary_device *adev,
 					if (info->charge_full_design_uah > 0)
 						battmgr->design_uah =
 							info->charge_full_design_uah;
+					if (info->energy_full_design_uwh > 0)
+						battmgr->design_uwh =
+							info->energy_full_design_uwh;
 					if (info->constant_charge_current_max_ua > 0)
 						battmgr->oplus.charge_current_ua =
 							info->constant_charge_current_max_ua;

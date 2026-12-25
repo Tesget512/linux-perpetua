@@ -15,6 +15,7 @@
 #include <dt-bindings/media/video-interfaces.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/thermal/thermal.h>
 
 #include "sm8450.dtsi"
 #include "pm8350.dtsi"
@@ -115,10 +116,45 @@
 	 */
 	battery: battery {
 		compatible = "simple-battery";
+		device-chemistry = "lithium-ion-polymer";
 		charge-full-design-microamp-hours = <2500000>;
+		energy-full-design-microwatt-hours = <19350000>;
 		constant-charge-current-max-microamp = <2000000>;
 		constant-charge-voltage-max-microvolt = <8900000>;
 		voltage-min-design-microvolt = <6700000>;
+	};
+
+	/*
+	 * Expose verified live PMIC die temperatures and board thermistors via
+	 * hwmon; omit PM8350 AMUX THM5 (rear_tof_therm, unpopulated/floating).
+	 */
+	iio-hwmon {
+		compatible = "iio-hwmon";
+		io-channels = <&pmk8350_vadc PMK8350_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PMK8350_ADC7_AMUX_THM1_100K_PU>,
+			      <&pmk8350_vadc PM8350_ADC7_DIE_TEMP(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM1_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM2_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM3_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM4_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350B_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PM8350B_ADC7_AMUX_THM4_100K_PU>,
+			      <&pmk8350_vadc PMR735A_ADC7_DIE_TEMP>,
+			      <&pmk8350_vadc PMR735A_ADC7_GPIO3_100K_PU>;
+	};
+
+	/*
+	 * Weighted case/skin temperature estimate built directly from verified
+	 * live VADC board thermistors (chassis/hot-pocket, skin-msm, cam-flash)
+	 * to avoid thermal-zone lock inversion and exclude floating ToF pin.
+	 */
+	case_temp: thermal-sensor-case {
+		compatible = "weighted-thermal-sensor";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&pmk8350_vadc PM8350_ADC7_AMUX_THM1_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM2_100K_PU(1)>,
+			      <&pmk8350_vadc PM8350_ADC7_AMUX_THM3_100K_PU(1)>;
+		io-channel-weights = <25 25 50>;
 	};
 
 	/*
@@ -275,15 +311,17 @@
 	};
 
 	/* Battery, charger and USB-C connector state reported via ADSP GLINK. */
-	pmic-glink {
+	pmic_glink: pmic-glink {
 		compatible = "oneplus,sm8450-pmic-glink", "qcom,sm8450-pmic-glink",
 			     "qcom,pmic-glink";
 		monitored-battery = <&battery>;
 		oneplus,series-cells = <2>;
 		oneplus,wall-input-limit-microamp = <2000000>;
+		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
 		qcom,no-wireless-charger;
 		#address-cells = <1>;
 		#size-cells = <0>;
+		#cooling-cells = <2>;
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -488,16 +526,46 @@
 		};
 
 		usb-conn-thermal {
-			polling-delay-passive = <250>;
+			polling-delay-passive = <1000>;
+			polling-delay = <1000>;
 			thermal-sensors = <&pmk8350_adc_tm 5>;
 
 			trips {
-				active-config0 {
-					temperature = <75000>;
-					hysteresis = <4000>;
+				usb_conn_alert: usb-conn-alert {
+					temperature = <50000>;
+					hysteresis = <2000>;
 					type = "passive";
 				};
+
+				usb_conn_cut: usb-conn-cut {
+					temperature = <60000>;
+					hysteresis = <5000>;
+					type = "passive";
+				};
+
+				usb-conn-critical {
+					temperature = <75000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
 			};
+
+			cooling-maps {
+				map0 {
+					trip = <&usb_conn_alert>;
+					cooling-device = <&pmic_glink 0 3>;
+				};
+
+				map1 {
+					trip = <&usb_conn_cut>;
+					cooling-device = <&pmic_glink 4 4>;
+				};
+			};
+		};
+
+		case-thermal {
+			polling-delay = <5000>;
+			thermal-sensors = <&case_temp>;
 		};
 
 		xo-thermal {
@@ -518,7 +586,9 @@
 		compatible = "qcom,sm8450-sndcard";
 		model = "Realme-GT2-Pro";
 
-		audio-routing = "AMIC1", "MIC BIAS1",
+		audio-routing = "IN1_HPHL", "HPHL_OUT",
+				"IN2_HPHR", "HPHR_OUT",
+				"AMIC1", "MIC BIAS1",
 				"AMIC2", "MIC BIAS2",
 				"AMIC3", "MIC BIAS3",
 				"AMIC4", "MIC BIAS3",
@@ -540,6 +610,22 @@
 
 			codec {
 				sound-dai = <&tfa_top>, <&tfa_bottom>;
+			};
+
+			platform {
+				sound-dai = <&q6apm>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+
+			cpu {
+				sound-dai = <&q6apmbedai RX_CODEC_DMA_RX_0>;
+			};
+
+			codec {
+				sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
 			};
 
 			platform {
@@ -596,7 +682,11 @@
 		qcom,micbias2-microvolt = <2700000>;
 		qcom,micbias3-microvolt = <1800000>;
 		qcom,micbias4-microvolt = <1800000>;
-		qcom,hphl-jack-type-normally-closed;
+		/*
+		 * USB-C FSA4480 analog headset path has no 3.5 mm NC jack switch:
+		 * leave HPHL switch normally open (matching OnePlus Aston / ASUS
+		 * AI2202) to avoid false boot plug detection and ZDET ramp errors.
+		 */
 		qcom,mbhc-buttons-vthreshold-microvolt = <130000 131000 253000 425000
 							  426000 426000 426000 426000>;
 		qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
@@ -1205,6 +1295,15 @@
 		vdd-supply = <&pm8010i_l6>;
 		vio-supply = <&pm8350c_l2>;
 	};
+
+	/* Main camera calibration EEPROM: GT24P128C2CSLI (8-bit 0xa0 -> 7-bit 0x50). */
+	eeprom@50 {
+		compatible = "atmel,24c128";
+		reg = <0x50>;
+		label = "cam_main_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+	};
 };
 
 &cci0_i2c1 {
@@ -1241,6 +1340,15 @@
 				remote-endpoint = <&csiphy3_ep>;
 			};
 		};
+	};
+
+	/* Ultrawide camera calibration EEPROM: FM24C256E (8-bit 0xa0 -> 7-bit 0x50). */
+	eeprom@50 {
+		compatible = "atmel,24c256";
+		reg = <0x50>;
+		label = "cam_ultrawide_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
 	};
 };
 
@@ -1282,6 +1390,15 @@
 			};
 		};
 	};
+
+	/* Microscope camera calibration EEPROM: FM24C64D (8-bit 0xa4 -> 7-bit 0x52). */
+	eeprom@52 {
+		compatible = "atmel,24c64";
+		reg = <0x52>;
+		label = "cam_micro_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
+	};
 };
 
 &cci1_i2c1 {
@@ -1318,6 +1435,15 @@
 				remote-endpoint = <&csiphy4_ep>;
 			};
 		};
+	};
+
+	/* Front camera calibration EEPROM: GT24P64B (8-bit 0xa8 -> 7-bit 0x54). */
+	eeprom@54 {
+		compatible = "atmel,24c64";
+		reg = <0x54>;
+		label = "cam_front_eeprom";
+		vcc-supply = <&pm8350c_l2>;
+		read-only;
 	};
 };
 
@@ -1358,6 +1484,8 @@
 		compatible = "syna,s3908";
 		reg = <0x4b>;
 		panel = <&display_panel>;
+		/* Stock S3908/report_rate_game_value = <2> (high touch report rate). */
+		syna,report-rate = <2>;
 		wakeup-source;
 
 		interrupts-extended = <&tlmm 21 IRQ_TYPE_LEVEL_LOW>;
@@ -1528,6 +1656,8 @@
 		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
 		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
 		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
+
+		qcom,calibration-variant = "Realme_GT2_Pro";
 	};
 };
 
@@ -1568,6 +1698,23 @@
 &pm8350b_temp_alarm {
 	io-channels = <&pmk8350_vadc PM8350B_ADC7_DIE_TEMP>;
 	io-channel-names = "thermal";
+};
+
+/*
+ * Live DT pm8350c@2/bcl@4700: Battery Current Limiting (BCL) monitor on
+ * VPH_PWR. Preserves bootloader alarm thresholds. (PM8350B bcl@4700 has no
+ * upstream qcom,pm7250b-bcl binding yet; pm8350c_temp_alarm and
+ * pm8450_temp_alarm run stage-only from pm8350c.dtsi / pm8450.dtsi without
+ * VADC die-temp channels, matching stock live DT.)
+ */
+&pm8350c {
+	sensor@4700 {
+		compatible = "qcom,pm8350c-bcl";
+		reg = <0x4700>;
+		interrupts = <0x2 0x47 0x0 IRQ_TYPE_EDGE_RISING>,
+			     <0x2 0x47 0x1 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "max-min", "critical";
+	};
 };
 
 /*

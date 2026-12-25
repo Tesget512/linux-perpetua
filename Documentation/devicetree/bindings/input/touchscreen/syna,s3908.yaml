@@ -38,6 +38,15 @@ properties:
   avdd-supply:
     description: Analog supply (3.0 V - 3.3 V).
 
+  syna,report-rate:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 0xffff
+    description:
+      Touch report rate applied whenever the panel turns on, or after each
+      controller reset when no panel is followed, as the firmware's own rate
+      code (dynamic configuration 0xe6). Absent or 0 keeps the rate the
+      firmware starts with.
+
 required:
   - compatible
   - reg
