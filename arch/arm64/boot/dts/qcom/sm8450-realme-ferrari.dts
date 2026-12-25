@@ -2437,7 +2437,7 @@
 #define FERRARI_CPU_COOLING(TRIP, CLUSTER)				\
 	polling-delay-passive = <250>;					\
 	cooling-maps {							\
-		cpu-map {						\
+		map0 {							\
 			trip = <&TRIP>;					\
 			cooling-device = <CLUSTER THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; \
 		};							\
