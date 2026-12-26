@@ -115,8 +115,13 @@ enum qcom_battmgr_variant {
 #define USB_ADAP_TYPE			7
 #define USB_MOISTURE_DET_EN		8
 #define USB_MOISTURE_DET_STS		9
-/* SM8450 VBUS collapse status is 11; 14 is USB_OTG_AP_ENABLE there. */
+/* SM8450 OPLUS USB property IDs (shifted vs SM8750). */
 #define USB_SM8450_VBUS_COLLAPSE_STATUS	11
+#define USB_SM8450_OTG_AP_ENABLE	14
+#define USB_SM8450_OTG_SWITCH		15
+#define USB_SM8450_CID_STATUS		18
+#define USB_SM8450_TYPEC_MODE		19
+#define USB_SM8450_OTG_VBUS_REGULATOR_ENABLE 21
 #define USB_VBUS_COLLAPSE_STATUS	14
 #define USB_OTG_AP_ENABLE		17
 #define USB_CID_STATUS			21
@@ -3070,13 +3075,20 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		}
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
 		switch (notification) {
+		case NOTIF_OPLUS_OTG_ENABLE:
+		case NOTIF_OPLUS_OTG_DISABLE:
+			battmgr->oplus.otg_state =
+				notification == NOTIF_OPLUS_OTG_ENABLE;
+			schedule_work(&battmgr->oplus_otg_work);
+			power_supply_changed(battmgr->usb_psy);
+			if (battmgr->bat_psy)
+				power_supply_changed(battmgr->bat_psy);
+			return;
 		case NOTIF_OPLUS_PLUGIN_IRQ:
 		case NOTIF_OPLUS_APSD_DONE:
 		case NOTIF_OPLUS_PD_SOURCECAP_DONE:
 			schedule_work(&battmgr->oplus_charging_work);
 			fallthrough;
-		case NOTIF_OPLUS_OTG_ENABLE:
-		case NOTIF_OPLUS_OTG_DISABLE:
 		case NOTIF_OPLUS_TYPEC_STATE_CHANGE:
 		case NOTIF_OPLUS_USB_STATE:
 		case NOTIF_OPLUS_POWER_ROLE_STATUS:
@@ -3569,6 +3581,7 @@ static void qcom_battmgr_sm8350_callback(struct qcom_battmgr *battmgr,
 			battmgr->usb.usb_type = qcom_battmgr_oplus_usb_type(battmgr->oplus.value);
 			break;
 		case USB_SM8450_VBUS_COLLAPSE_STATUS:
+		case USB_SM8450_CID_STATUS:
 		case USB_VBUS_COLLAPSE_STATUS:
 		case USB_CID_STATUS:
 			battmgr->oplus.value = le32_to_cpu(resp->intval.value);
@@ -4176,13 +4189,35 @@ static void qcom_battmgr_enable_worker(struct work_struct *work)
 		}
 
 		qcom_battmgr_kaanapali_check_limit(battmgr);
-	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450 &&
-		   battmgr->oplus.series_cells) {
-		ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
-						    BATT_OPLUS_ADSP_GAUGE_INIT, 1);
+	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
+		if (battmgr->oplus.series_cells) {
+			ret = qcom_battmgr_request_property(battmgr, BATTMGR_BAT_PROPERTY_SET,
+							    BATT_OPLUS_ADSP_GAUGE_INIT, 1);
+			if (ret)
+				dev_err(battmgr->dev, "failed to initialize ADSP fuel gauge: %d\n",
+					ret);
+			battmgr->oplus.gauge_valid = false;
+		}
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_SM8450_OTG_AP_ENABLE, 1);
 		if (ret)
-			dev_err(battmgr->dev, "failed to initialize ADSP fuel gauge: %d\n", ret);
-		battmgr->oplus.gauge_valid = false;
+			dev_err(battmgr->dev, "failed to enable OTG control from AP: %d\n", ret);
+		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						    USB_SM8450_OTG_SWITCH, 1);
+		if (ret)
+			dev_warn(battmgr->dev, "failed to enable OTG switch: %d\n", ret);
+		/*
+		 * Mirror stock oplus_otg_ap_enable(): if a plug is already
+		 * present (CID != 0), re-enable DRP so an attached OTG sink
+		 * is detected.
+		 */
+		battmgr->oplus.value = 0;
+		if (!qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+						   USB_SM8450_CID_STATUS, 0) &&
+		    battmgr->oplus.value) {
+			qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+						      USB_SM8450_TYPEC_MODE, 0);
+		}
 	} else if (battmgr->variant == OPLUS_BATTMGR_SM8750) {
 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
 						    USB_OTG_AP_ENABLE, 1);
@@ -4482,6 +4517,10 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 		set_op = BATTMGR_USB_PROPERTY_SET;
 		boost_prop = USB_OTG_BOOST_CURRENT;
 		vbus_prop = USB_OTG_VBUS_REGULATOR_ENABLE;
+	} else if (battmgr->variant == OPLUS_BATTMGR_SM8450) {
+		set_op = BATTMGR_USB_PROPERTY_SET;
+		boost_prop = 0;
+		vbus_prop = USB_SM8450_OTG_VBUS_REGULATOR_ENABLE;
 	} else {
 		set_op = BATTMGR_OPLUS_PROPERTY_SET;
 		boost_prop = OPLUS_USB_OTG_BOOST_CURRENT;
@@ -4489,8 +4528,9 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 	}
 
 	mutex_lock(&battmgr->lock);
-	/* SM8750 follows the firmware's OTG notifications as they come. */
-	if (battmgr->variant == OPLUS_BATTMGR_SM8750)
+	/* SM8450/SM8750 follow the firmware's OTG notifications as they come. */
+	if (battmgr->variant == OPLUS_BATTMGR_SM8750 ||
+	    battmgr->variant == OPLUS_BATTMGR_SM8450)
 		want = oplus->otg_state;
 	else
 		want = qcom_battmgr_oplus_otg_wanted(battmgr);
@@ -4501,7 +4541,7 @@ static void qcom_battmgr_oplus_otg_worker(struct work_struct *work)
 		schedule_work(&battmgr->wls_boost_work);
 	}
 
-	if (want && !oplus->otg_on) {
+	if (want && !oplus->otg_on && boost_prop) {
 		ret = qcom_battmgr_request_property(battmgr, set_op, boost_prop, 2000);
 		if (ret)
 			dev_warn(battmgr->dev, "failed to set OTG boost current: %d\n", ret);
