@@ -1,0 +1,359 @@
+name: Build Perpetua Kernel (ferrari)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: 'Target device codename under devices/'
+        type: string
+        required: true
+        default: 'ferrari'
+      runner:
+        description: 'GitHub-hosted runner (native ARM64 default; x86_64 LLVM cross fallback)'
+        type: choice
+        required: true
+        default: 'ubuntu-24.04-arm'
+        options:
+          - 'ubuntu-24.04-arm'
+          - 'ubuntu-24.04'
+      clean_cache:
+        description: 'Bypass and refresh the ccache entry for this build'
+        type: boolean
+        required: false
+        default: false
+      enable_debug:
+        description: 'Enable extra bring-up debug options (PM_DEBUG, PM_SLEEP_DEBUG, KALLSYMS_ALL)'
+        type: boolean
+        required: false
+        default: false
+      run_checks:
+        description: 'Run upstream devices/check validation on the built artifacts'
+        type: boolean
+        required: false
+        default: true
+      run_handoff_test:
+        description: 'Run upstream devices/handoff/test using private FERRARI_STOCK_FDT_URL secret'
+        type: boolean
+        required: false
+        default: false
+      handoff_kernel_start:
+        description: 'Kernel physical start address from /proc/iomem for devices/handoff/test'
+        type: string
+        required: false
+        default: '0xa8010000'
+      handoff_kernel_end:
+        description: 'Kernel physical end address from /proc/iomem for devices/handoff/test'
+        type: string
+        required: false
+        default: '0xaa3a0000'
+      pack_boot_img:
+        description: 'Optionally pack boot.img via devices/boot/android-gki using private FERRARI_STOCK_BOOT_URL secret'
+        type: boolean
+        required: false
+        default: false
+      ramdisk_url:
+        description: 'Ramdisk URL for --ramdisk when pack_boot_img is enabled (falls back to FERRARI_RAMDISK_URL secret)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-perpetua-${{ inputs.device || 'ferrari' }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ inputs.device || 'ferrari' }} (${{ inputs.runner || 'ubuntu-24.04-arm' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 90
+    env:
+      DEVICE: ${{ inputs.device || 'ferrari' }}
+      ARCH: arm64
+      LLVM: '1'
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_COMPRESS: '1'
+      CCACHE_SLOPPINESS: random_seed
+      KBUILD_BUILD_USER: perpetua
+      KBUILD_BUILD_HOST: github-actions
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Shallow checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - name: Install kernel build toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison ccache clang cpio curl device-tree-compiler dwarves \
+            flex gawk kmod libelf-dev libssl-dev lld llvm lz4 make \
+            perl python3 python3-ply python3-venv tar xz-utils zstd
+          python3 -m venv "${RUNNER_TEMP}/dtschema-venv"
+          "${RUNNER_TEMP}/dtschema-venv/bin/pip" install --quiet --upgrade pip dtschema ply gitpython
+          echo "${RUNNER_TEMP}/dtschema-venv/bin" >> "$GITHUB_PATH"
+          echo "=== Toolchain versions ==="
+          uname -m
+          nproc
+          clang --version
+          ld.lld --version
+          pahole --version
+          dtc --version
+          "${RUNNER_TEMP}/dtschema-venv/bin/dt-validate" --version
+          ccache --version
+
+      - name: Compute ccache key
+        id: cache_key
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.clean_cache }}" = "true" ]; then
+            echo "suffix=clean-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=shared" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore and save ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ inputs.runner || 'ubuntu-24.04-arm' }}-${{ inputs.device || 'ferrari' }}-${{ hashFiles('devices/*/kernel.config', 'arch/arm64/configs/*.config') }}-${{ steps.cache_key.outputs.suffix }}
+          restore-keys: ${{ inputs.clean_cache && '' || format('ccache-{0}-{1}-', inputs.runner || 'ubuntu-24.04-arm', inputs.device || 'ferrari') }}
+
+      - name: Configure kernel via upstream devices/config
+        run: |
+          set -euo pipefail
+          mkdir -p "${CCACHE_DIR}"
+          ccache --max-size=2G
+          ccache --zero-stats
+
+          OBJDIR="${RUNNER_TEMP}/build-${DEVICE}"
+          echo "OBJDIR=${OBJDIR}" >> "$GITHUB_ENV"
+          echo "MODDIR=${RUNNER_TEMP}/modules-${DEVICE}" >> "$GITHUB_ENV"
+          echo "OUTDIR=${RUNNER_TEMP}/artifacts-${DEVICE}" >> "$GITHUB_ENV"
+
+          ARCH=arm64 LLVM=1 devices/config "${DEVICE}" "${OBJDIR}"
+
+          if [ "${{ inputs.enable_debug }}" = "true" ]; then
+            echo "Enabling extra bring-up debug options in ${OBJDIR}/.config"
+            scripts/config --file "${OBJDIR}/.config" \
+              --enable CONFIG_PM_DEBUG \
+              --enable CONFIG_PM_SLEEP_DEBUG \
+              --enable CONFIG_KALLSYMS_ALL
+            make ARCH=arm64 LLVM=1 O="${OBJDIR}" olddefconfig
+          fi
+
+      - name: Build Image, modules and device trees
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" \
+            ARCH=arm64 \
+            LLVM=1 \
+            CC="ccache clang" \
+            O="${OBJDIR}" \
+            Image modules dtbs
+          ccache --show-stats
+          df -h
+
+      - name: Install modules and stage release artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p "${MODDIR}" "${OUTDIR}"
+          make ARCH=arm64 LLVM=1 O="${OBJDIR}" \
+            INSTALL_MOD_PATH="${MODDIR}" \
+            INSTALL_MOD_STRIP=1 \
+            modules_install
+
+          KERNELRELEASE=$(make -s ARCH=arm64 LLVM=1 O="${OBJDIR}" kernelrelease)
+          echo "KERNELRELEASE=${KERNELRELEASE}" >> "$GITHUB_ENV"
+
+          BUILTIN_DTB=$(awk -F'"' '/^CONFIG_BUILTIN_DTB_NAME=/{print $2}' "${OBJDIR}/.config")
+          cp "${OBJDIR}/arch/arm64/boot/Image" "${OUTDIR}/Image"
+          cp "${OBJDIR}/.config" "${OUTDIR}/kernel.config"
+          cp "${OBJDIR}/System.map" "${OUTDIR}/System.map"
+          cp "${OBJDIR}/Module.symvers" "${OUTDIR}/Module.symvers"
+          if [ -n "${BUILTIN_DTB}" ] && [ -f "${OBJDIR}/arch/arm64/boot/dts/${BUILTIN_DTB}.dtb" ]; then
+            cp "${OBJDIR}/arch/arm64/boot/dts/${BUILTIN_DTB}.dtb" "${OUTDIR}/${DEVICE}.dtb"
+          fi
+
+          # Strip build/source symlinks before archiving modules for target rootfs.
+          rm -f "${MODDIR}/lib/modules/${KERNELRELEASE}/build" \
+                "${MODDIR}/lib/modules/${KERNELRELEASE}/source"
+          (cd "${MODDIR}/lib/modules/${KERNELRELEASE}" && \
+            find . -type f -name '*.ko*' | sort | xargs sha256sum > "${OUTDIR}/modules.sha256")
+          tar --zstd -cf "${OUTDIR}/modules.tar.zst" -C "${MODDIR}/lib/modules" "${KERNELRELEASE}"
+
+          python3 - "${OUTDIR}" "${DEVICE}" "${KERNELRELEASE}" "${GITHUB_SHA}" <<'PY'
+          import hashlib, json, pathlib, sys
+          out, device, release, sha = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+          files = {}
+          for p in sorted(out.iterdir()):
+              if p.is_file() and p.name != "manifest.json":
+                  files[p.name] = {
+                      "bytes": p.stat().st_size,
+                      "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  }
+          (out / "manifest.json").write_text(json.dumps({
+              "device": device,
+              "release": release,
+              "commit": sha,
+              "artifacts": files,
+          }, indent=2) + "\n")
+          PY
+          cat "${OUTDIR}/manifest.json"
+
+      - name: Validate device registration via upstream devices/check
+        if: ${{ inputs.run_checks }}
+        run: |
+          set -euo pipefail
+          # Run registration, built-in DTB, dt-schema, fdt-handoff and hygiene checks.
+          BASE_COMMIT=""
+          if [ "${DEVICE}" = "ferrari" ]; then
+            BASE_COMMIT=$(git log --format=%H --grep='ASoC: qdsp6: q6dsp-lpass-clocks: set drvdata before registering clocks' -n 1 || true)
+          fi
+          if [ -z "${BASE_COMMIT}" ]; then
+            BASE_COMMIT=$(git log --format=%H --grep='dt-bindings: arm: qcom: document Realme GT2 Pro' -n 1 || true)
+          fi
+          echo "CHECK_BASE=${BASE_COMMIT}"
+          set +e
+          if [ -n "${BASE_COMMIT}" ] && git rev-parse --verify "${BASE_COMMIT}^" >/dev/null 2>&1; then
+            devices/check "${DEVICE}" "${OBJDIR}" "${BASE_COMMIT}^" 2>&1 | tee "${OUTDIR}/devices-check.log"
+            CHECK_RC=${PIPESTATUS[0]}
+          else
+            devices/check "${DEVICE}" "${OBJDIR}" 2>&1 | tee "${OUTDIR}/devices-check.log"
+            CHECK_RC=${PIPESTATUS[0]}
+          fi
+          set -e
+          echo "DEVICES_CHECK_RC=${CHECK_RC}" >> "$GITHUB_ENV"
+
+          # Run scripts/checkpatch.pl on the kernel/device series (excluding fork CI YAML).
+          if [ -n "${BASE_COMMIT}" ] && git rev-parse --verify "${BASE_COMMIT}^" >/dev/null 2>&1; then
+            echo "=== Running scripts/checkpatch.pl on ${BASE_COMMIT}^..HEAD (excluding .github/) ===" | tee "${OUTDIR}/checkpatch.log"
+            set +e
+            CP_RC=0
+            for sha in $(git rev-list --reverse "${BASE_COMMIT}^..HEAD" -- . ':!.github'); do
+              scripts/checkpatch.pl --git "${sha}^..${sha}" 2>&1 | tee -a "${OUTDIR}/checkpatch.log"
+              rc=${PIPESTATUS[0]}
+              [ "${rc}" -ne 0 ] && CP_RC=${rc}
+            done
+            set -e
+            echo "CHECKPATCH_RC=${CP_RC}" >> "$GITHUB_ENV"
+            echo "checkpatch exit code: ${CP_RC}"
+          fi
+          exit "${CHECK_RC}"
+
+      - name: Optional offline FDT handoff test via devices/handoff/test
+        if: ${{ inputs.run_handoff_test }}
+        env:
+          STOCK_FDT_URL: ${{ secrets.FERRARI_STOCK_FDT_URL }}
+          PRIVATE_BLOB_TOKEN: ${{ secrets.FERRARI_PRIVATE_BLOB_TOKEN }}
+          HANDOFF_KERNEL_START: ${{ inputs.handoff_kernel_start || '0xa8010000' }}
+          HANDOFF_KERNEL_END: ${{ inputs.handoff_kernel_end || '0xaa3a0000' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STOCK_FDT_URL}" ]; then
+            echo "::error::run_handoff_test=true requires secret FERRARI_STOCK_FDT_URL (never commit stock fdt-live.dtb to git)."
+            exit 1
+          fi
+          WORK="${RUNNER_TEMP}/handoff-${DEVICE}"
+          mkdir -p "${WORK}"
+          trap 'rm -rf "${WORK}"' EXIT
+
+          CURL_ARGS=(-fsSL)
+          if [ -n "${PRIVATE_BLOB_TOKEN}" ]; then
+            CURL_ARGS+=(-H "Authorization: Bearer ${PRIVATE_BLOB_TOKEN}" -H "Accept: application/octet-stream")
+          fi
+          curl "${CURL_ARGS[@]}" "${STOCK_FDT_URL}" -o "${WORK}/stock-fdt.dtb"
+          CC=clang devices/handoff/test \
+            "${OUTDIR}/${DEVICE}.dtb" \
+            "${WORK}/stock-fdt.dtb" \
+            "${HANDOFF_KERNEL_START}" \
+            "${HANDOFF_KERNEL_END}" | tee "${OUTDIR}/handoff-test.log"
+
+      - name: Optional boot.img packing via devices/boot/android-gki
+        if: ${{ inputs.pack_boot_img }}
+        env:
+          STOCK_BOOT_URL: ${{ secrets.FERRARI_STOCK_BOOT_URL }}
+          PRIVATE_BLOB_TOKEN: ${{ secrets.FERRARI_PRIVATE_BLOB_TOKEN }}
+          RAMDISK_URL: ${{ inputs.ramdisk_url || secrets.FERRARI_RAMDISK_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STOCK_BOOT_URL}" ]; then
+            echo "::error::pack_boot_img=true requires secret FERRARI_STOCK_BOOT_URL (never commit stock/boot.img to git)."
+            exit 1
+          fi
+          WORK="${RUNNER_TEMP}/pack-${DEVICE}"
+          TOOLS="${WORK}/aosp-tools"
+          mkdir -p "${WORK}" "${TOOLS}"
+          trap 'rm -rf "${WORK}"' EXIT
+
+          # Fetch lightweight AOSP Python scripts (avbtool + unpack_bootimg) needed by devices/boot/android-gki.
+          curl -fsSL "https://android.googlesource.com/platform/external/avb/+/refs/heads/main/avbtool.py?format=TEXT" \
+            | base64 -d > "${TOOLS}/avbtool"
+          curl -fsSL "https://android.googlesource.com/platform/system/tools/mkbootimg/+/refs/heads/main/unpack_bootimg.py?format=TEXT" \
+            | base64 -d > "${TOOLS}/unpack_bootimg"
+          chmod +x "${TOOLS}/avbtool" "${TOOLS}/unpack_bootimg"
+          export PATH="${TOOLS}:${PATH}"
+
+          CURL_ARGS=(-fsSL)
+          if [ -n "${PRIVATE_BLOB_TOKEN}" ]; then
+            CURL_ARGS+=(-H "Authorization: Bearer ${PRIVATE_BLOB_TOKEN}" -H "Accept: application/octet-stream")
+          fi
+          curl "${CURL_ARGS[@]}" "${STOCK_BOOT_URL}" -o "${WORK}/stock-boot.img"
+          # Pack into WORK (never OUTDIR) so stock-derived boot images are not
+          # uploaded as public workflow artifacts; only text verification logs
+          # are retained here. Full boot image publishing belongs in a private repo.
+          PACK_ARGS=(boot "${WORK}/stock-boot.img" "${OUTDIR}/Image" "${WORK}/boot-${DEVICE}.img" "${OUTDIR}/boot-evidence")
+          if [ -n "${RAMDISK_URL}" ]; then
+            curl "${CURL_ARGS[@]}" "${RAMDISK_URL}" -o "${WORK}/ramdisk.img"
+            PACK_ARGS+=(--ramdisk "${WORK}/ramdisk.img")
+          else
+            # Extract the template's existing ramdisk if no replacement ramdisk URL was supplied.
+            unpack_bootimg --boot_img "${WORK}/stock-boot.img" --out "${WORK}/unpacked" >/dev/null
+            PACK_ARGS+=(--ramdisk "${WORK}/unpacked/ramdisk")
+          fi
+
+          mkdir -p "${OUTDIR}/boot-evidence"
+          devices/boot/android-gki "${PACK_ARGS[@]}" | tee "${OUTDIR}/boot-evidence/android-gki.json"
+          avbtool info_image --image "${WORK}/boot-${DEVICE}.img" > "${OUTDIR}/boot-evidence/boot-avb-info.txt"
+          rm -rf "${OUTDIR}/boot-evidence/boot-unpacked"
+
+      - name: Upload kernel artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: perpetua-${{ inputs.device || 'ferrari' }}-${{ github.run_number }}
+          path: |
+            ${{ env.OUTDIR }}/Image
+            ${{ env.OUTDIR }}/${{ env.DEVICE }}.dtb
+            ${{ env.OUTDIR }}/kernel.config
+            ${{ env.OUTDIR }}/modules.tar.zst
+            ${{ env.OUTDIR }}/System.map
+            ${{ env.OUTDIR }}/Module.symvers
+            ${{ env.OUTDIR }}/modules.sha256
+            ${{ env.OUTDIR }}/manifest.json
+            ${{ env.OUTDIR }}/devices-check.log
+            ${{ env.OUTDIR }}/checkpatch.log
+            ${{ env.OUTDIR }}/handoff-test.log
+            ${{ env.OUTDIR }}/boot-evidence/*.txt
+            ${{ env.OUTDIR }}/boot-evidence/*.json
+          if-no-files-found: ignore
+          retention-days: 14
