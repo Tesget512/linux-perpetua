@@ -1,0 +1,261 @@
+name: Sync Upstream (denialwm/linux-perpetua)
+
+on:
+  schedule:
+    # Daily at 02:00 UTC (10:00 UTC+8)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream_branch:
+        description: 'Upstream branch in denialwm/linux-perpetua to track'
+        type: choice
+        required: true
+        default: 'perpetua/v7.4'
+        options:
+          - 'perpetua/v7.4'
+          - 'perpetua/v7.3'
+          - 'master'
+      target_branch:
+        description: 'Target fork branch in Tesget512/linux-perpetua (empty = current branch)'
+        type: string
+        required: false
+        default: ''
+      mode:
+        description: 'mirror-and-pr: update upstream mirror + auto-open PR when clean; mirror-only: only mirror upstream refs + report'
+        type: choice
+        required: true
+        default: 'mirror-and-pr'
+        options:
+          - 'mirror-and-pr'
+          - 'mirror-only'
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: sync-upstream-${{ inputs.upstream_branch || 'perpetua/v7.4' }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Mirror & Check Upstream (${{ inputs.upstream_branch || 'perpetua/v7.4' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      UPSTREAM_URL: https://github.com/denialwm/linux-perpetua.git
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Guard — only run on fork repository (never push to denialwm)
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REPOSITORY_OWNER}" = "denialwm" ]; then
+            echo "::error::Refusing to run sync workflow on upstream denialwm repository."
+            exit 1
+          fi
+          echo "Running safely inside fork: ${GITHUB_REPOSITORY}"
+
+      - name: Checkout fork repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Fetch upstream denialwm/linux-perpetua (read-only) and update mirror refs
+        id: fetch
+        run: |
+          set -euo pipefail
+          git config user.name "Tesget"
+          git config user.email "55989593+Tesget512@users.noreply.github.com"
+
+          UP_BRANCH="${{ inputs.upstream_branch || 'perpetua/v7.4' }}"
+          TARGET_BRANCH="${{ inputs.target_branch }}"
+          if [ -z "${TARGET_BRANCH}" ]; then
+            TARGET_BRANCH="${GITHUB_REF_NAME}"
+          fi
+          MODE="${{ inputs.mode || 'mirror-and-pr' }}"
+
+          git remote add upstream "${UPSTREAM_URL}"
+          git fetch --no-tags upstream perpetua/v7.3 perpetua/v7.4
+
+          # Mirror upstream tracking branches strictly inside this fork (origin).
+          for b in perpetua/v7.3 perpetua/v7.4; do
+            safe_name="upstream/${b//\//-}"
+            sha="$(git rev-parse "upstream/${b}")"
+            echo "Mirroring upstream/${b} (${sha:0:12}) -> origin/${safe_name}"
+            git push origin "+${sha}:refs/heads/${safe_name}"
+          done
+
+          git fetch origin "${TARGET_BRANCH}"
+          UP_SHA="$(git rev-parse "upstream/${UP_BRANCH}")"
+          TGT_SHA="$(git rev-parse "origin/${TARGET_BRANCH}")"
+
+          MERGE_BASE="$(git merge-base "${TGT_SHA}" "${UP_SHA}" || true)"
+          if [ -n "${MERGE_BASE}" ]; then
+            AHEAD_UP="$(git rev-list --count "${MERGE_BASE}..${UP_SHA}")"
+            AHEAD_TGT="$(git rev-list --count "${MERGE_BASE}..${TGT_SHA}")"
+          else
+            AHEAD_UP="unknown"
+            AHEAD_TGT="unknown"
+          fi
+
+          {
+            echo "up_branch=${UP_BRANCH}"
+            echo "target_branch=${TARGET_BRANCH}"
+            echo "mode=${MODE}"
+            echo "up_sha=${UP_SHA}"
+            echo "tgt_sha=${TGT_SHA}"
+            echo "merge_base=${MERGE_BASE}"
+            echo "ahead_up=${AHEAD_UP}"
+            echo "ahead_tgt=${AHEAD_TGT}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Upstream ${UP_BRANCH}: ${UP_SHA:0:12} (ahead by ${AHEAD_UP})"
+          echo "Target   ${TARGET_BRANCH}: ${TGT_SHA:0:12} (ahead by ${AHEAD_TGT})"
+
+      - name: Trial merge and conflict classification
+        id: trial
+        run: |
+          set -euo pipefail
+          UP_BRANCH="${{ steps.fetch.outputs.up_branch }}"
+          TARGET_BRANCH="${{ steps.fetch.outputs.target_branch }}"
+          UP_SHA="${{ steps.fetch.outputs.up_sha }}"
+          TGT_SHA="${{ steps.fetch.outputs.tgt_sha }}"
+          AHEAD_UP="${{ steps.fetch.outputs.ahead_up }}"
+
+          if [ "${AHEAD_UP}" = "0" ]; then
+            echo "status=up-to-date" >> "${GITHUB_OUTPUT}"
+            echo "Already up to date with upstream/${UP_BRANCH}."
+            exit 0
+          fi
+
+          SYNC_BRANCH="auto-sync/${UP_BRANCH//\//-}-into-${TARGET_BRANCH//\//-}"
+          echo "sync_branch=${SYNC_BRANCH}" >> "${GITHUB_OUTPUT}"
+
+          git checkout -B "${SYNC_BRANCH}" "${TGT_SHA}"
+
+          set +e
+          git merge --no-edit --no-ff "${UP_SHA}" \
+            -m "Merge upstream ${UP_BRANCH} (${UP_SHA:0:10}) into ${TARGET_BRANCH}" \
+            > /tmp/merge.log 2>&1
+          RC=$?
+          set -e
+
+          if [ "${RC}" -eq 0 ]; then
+            echo "status=clean" >> "${GITHUB_OUTPUT}"
+            echo "Clean automatic merge succeeded."
+          else
+            git diff --name-only --diff-filter=U | sort > /tmp/conflicts.txt || true
+            CONFLICT_COUNT="$(wc -l < /tmp/conflicts.txt | tr -d ' ')"
+            git merge --abort || true
+            echo "status=conflicts" >> "${GITHUB_OUTPUT}"
+            echo "conflict_count=${CONFLICT_COUNT}" >> "${GITHUB_OUTPUT}"
+            echo "Merge has ${CONFLICT_COUNT} conflicting file(s):"
+            cat /tmp/conflicts.txt
+          fi
+
+          # Collect latest 25 upstream commits for report/PR body
+          git log --oneline -n 25 "${TGT_SHA}..${UP_SHA}" > /tmp/upstream_commits.txt || true
+
+      - name: Open/Update Auto-Sync PR (when clean and mode=mirror-and-pr)
+        if: steps.trial.outputs.status == 'clean' && steps.fetch.outputs.mode == 'mirror-and-pr'
+        run: |
+          set -euo pipefail
+          UP_BRANCH="${{ steps.fetch.outputs.up_branch }}"
+          TARGET_BRANCH="${{ steps.fetch.outputs.target_branch }}"
+          SYNC_BRANCH="${{ steps.trial.outputs.sync_branch }}"
+          UP_SHA="${{ steps.fetch.outputs.up_sha }}"
+          AHEAD_UP="${{ steps.fetch.outputs.ahead_up }}"
+
+          git push --force-with-lease origin "HEAD:refs/heads/${SYNC_BRANCH}"
+
+          PR_BODY="$(mktemp)"
+          {
+            echo "## Automated Upstream Sync"
+            echo ""
+            echo "- **Upstream**: \`denialwm/linux-perpetua@${UP_BRANCH}\` (\`${UP_SHA:0:12}\`)"
+            echo "- **Target**: \`${TARGET_BRANCH}\`"
+            echo "- **New upstream commits**: \`${AHEAD_UP}\`"
+            echo "- **Merge status**: Clean automatic merge (0 conflicts)"
+            echo ""
+            echo "### Latest Upstream Commits (up to 25)"
+            echo '```text'
+            cat /tmp/upstream_commits.txt
+            echo '```'
+            echo ""
+            echo "> Run \`build-ferrari.yml\` CI before merging this PR into \`${TARGET_BRANCH}\`."
+          } > "${PR_BODY}"
+
+          EXISTING_PR="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${SYNC_BRANCH}" --base "${TARGET_BRANCH}" --state open --json number --jq '.[0].number // ""')"
+          if [ -n "${EXISTING_PR}" ]; then
+            gh pr edit "${EXISTING_PR}" --repo "${GITHUB_REPOSITORY}" \
+              --title "sync: merge upstream ${UP_BRANCH} (${UP_SHA:0:10}) into ${TARGET_BRANCH}" \
+              --body-file "${PR_BODY}"
+          else
+            gh pr create --repo "${GITHUB_REPOSITORY}" \
+              --base "${TARGET_BRANCH}" \
+              --head "${SYNC_BRANCH}" \
+              --title "sync: merge upstream ${UP_BRANCH} (${UP_SHA:0:10}) into ${TARGET_BRANCH}" \
+              --body-file "${PR_BODY}"
+          fi
+
+      - name: Update Conflict Tracking Issue (when conflicts exist)
+        if: steps.trial.outputs.status == 'conflicts' && steps.fetch.outputs.mode == 'mirror-and-pr'
+        run: |
+          set -euo pipefail
+          UP_BRANCH="${{ steps.fetch.outputs.up_branch }}"
+          TARGET_BRANCH="${{ steps.fetch.outputs.target_branch }}"
+          UP_SHA="${{ steps.fetch.outputs.up_sha }}"
+          AHEAD_UP="${{ steps.fetch.outputs.ahead_up }}"
+          CONFLICT_COUNT="${{ steps.trial.outputs.conflict_count }}"
+
+          ISSUE_TITLE="[Upstream Sync] ${UP_BRANCH} -> ${TARGET_BRANCH} requires manual conflict resolution"
+          BODY="$(mktemp)"
+          {
+            echo "## Upstream Sync Status"
+            echo ""
+            echo "- **Upstream**: \`denialwm/linux-perpetua@${UP_BRANCH}\` (\`${UP_SHA:0:12}\`, mirrored at \`upstream/${UP_BRANCH//\//-}\`)"
+            echo "- **Target branch**: \`${TARGET_BRANCH}\`"
+            echo "- **Upstream commits ahead**: \`${AHEAD_UP}\`"
+            echo "- **Conflicting files**: \`${CONFLICT_COUNT}\`"
+            echo ""
+            echo "### Conflicting Files"
+            echo '```text'
+            cat /tmp/conflicts.txt
+            echo '```'
+            echo ""
+            echo "### Recent Upstream Commits (up to 25)"
+            echo '```text'
+            cat /tmp/upstream_commits.txt
+            echo '```'
+            echo ""
+            echo "### Recommended Next Step"
+            echo "Rebase or merge \`upstream/${UP_BRANCH//\//-}\` locally, resolve the files above, push to \`fork\`, and verify via \`build-ferrari.yml\` + Gate 1/2."
+          } > "${BODY}"
+
+          EXISTING_ISSUE="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title --jq ".[] | select(.title == \"${ISSUE_TITLE}\") | .number" | head -n 1)"
+          if [ -n "${EXISTING_ISSUE}" ]; then
+            gh issue edit "${EXISTING_ISSUE}" --repo "${GITHUB_REPOSITORY}" --body-file "${BODY}"
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${ISSUE_TITLE}" --body-file "${BODY}"
+          fi
+
+      - name: Write Job Summary
+        run: |
+          set -euo pipefail
+          {
+            echo "### Upstream Sync Summary"
+            echo "- **Upstream**: \`denialwm/linux-perpetua@${{ steps.fetch.outputs.up_branch }}\` (\`${{ steps.fetch.outputs.up_sha }}\`)"
+            echo "- **Target**: \`${{ steps.fetch.outputs.target_branch }}\` (\`${{ steps.fetch.outputs.tgt_sha }}\`)"
+            echo "- **Ahead (upstream / fork)**: \`${{ steps.fetch.outputs.ahead_up }}\` / \`${{ steps.fetch.outputs.ahead_tgt }}\`"
+            echo "- **Trial merge status**: \`${{ steps.trial.outputs.status }}\`"
+            if [ -f /tmp/conflicts.txt ] && [ -s /tmp/conflicts.txt ]; then
+              echo ""
+              echo "#### Conflicting Files (${{ steps.trial.outputs.conflict_count }})"
+              echo '```text'
+              cat /tmp/conflicts.txt
+              echo '```'
+            fi
+          } >> "${GITHUB_STEP_SUMMARY}"
