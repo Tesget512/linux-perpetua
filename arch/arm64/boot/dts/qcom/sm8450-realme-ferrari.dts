@@ -312,7 +312,13 @@
 
 	/* Battery, charger and USB-C connector state reported via ADSP GLINK. */
 	pmic_glink: pmic-glink {
-		compatible = "qcom,sm8450-pmic-glink", "qcom,pmic-glink";
+		compatible = "oneplus,sm8450-pmic-glink", "qcom,sm8450-pmic-glink",
+			     "qcom,pmic-glink";
+		monitored-battery = <&battery>;
+		oneplus,series-cells = <2>;
+		oneplus,wall-input-limit-microamp = <2000000>;
+		oneplus,input-current-limits-microamp = <1500000 900000 500000 0>;
+		qcom,no-wireless-charger;
 		#address-cells = <1>;
 		#size-cells = <0>;
 		#cooling-cells = <2>;
@@ -1813,6 +1819,7 @@
  */
 &pm8350b_haptics {
 	qcom,vmax-microvolt = <1650000>;
+	qcom,click-vmax-microvolt = <3600000>;
 	qcom,lra-period-us = <5715>;
 	status = "okay";
 };
